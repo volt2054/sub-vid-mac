@@ -1,0 +1,174 @@
+import Foundation
+import SubVidCore
+import SubVidEngine
+import Testing
+
+private func makeCue(startMs: Int, endMs: Int, text: String, speaker: String? = nil) -> Cue {
+    Cue(startMs: startMs, endMs: endMs, text: text, speaker: speaker)
+}
+
+private let longClipCues: [Cue] = [
+    makeCue(startMs: 0, endMs: 2_000, text: "hello world this is the intro"),
+    makeCue(startMs: 2_500, endMs: 4_000, text: "still setting the scene"),
+    makeCue(startMs: 9_000, endMs: 11_000, text: "now we switch topics here"),
+    makeCue(startMs: 11_500, endMs: 13_000, text: "more of the second topic"),
+    makeCue(startMs: 25_000, endMs: 27_000, text: "a long pause separates sections"),
+    makeCue(startMs: 30_000, endMs: 32_000, text: "the third topic begins"),
+    makeCue(startMs: 40_000, endMs: 42_000, text: "final wrap up of everything"),
+]
+
+@Test func downsampleComputesPeakMagnitudePerBucket() {
+    let samples: [Float] = [0.1, -0.9, 0.2, 0.3, -0.4, 0.05]
+    let peaks = WaveformExtractor.downsample(samples: samples, bucketCount: 3)
+    #expect(peaks.count == 3)
+    #expect(peaks == [0.9, 0.3, 0.4])
+}
+
+@Test func downsampleClampsPeaksToOne() {
+    let peaks = WaveformExtractor.downsample(samples: [2.0, -3.0], bucketCount: 1)
+    #expect(peaks == [1.0])
+}
+
+@Test func downsampleHandlesEmptyInputAndInvalidBucketCounts() {
+    #expect(WaveformExtractor.downsample(samples: [], bucketCount: 4).isEmpty)
+    #expect(WaveformExtractor.downsample(samples: [0.5], bucketCount: 0).isEmpty)
+    #expect(WaveformExtractor.downsample(samples: [0.5], bucketCount: -2).isEmpty)
+}
+
+@Test func downsampleSupportsMoreBucketsThanSamples() {
+    let peaks = WaveformExtractor.downsample(samples: [0.5], bucketCount: 3)
+    #expect(peaks.count == 3)
+    #expect(peaks.allSatisfy { $0 >= 0 && $0 <= 1 })
+}
+
+@Test func fallbackChaptersReturnsEmptyForNoCues() {
+    #expect(ChapterGenerator.fallbackChapters(from: []).isEmpty)
+    #expect(ChapterGenerator.fallbackChapters(from: [makeCue(startMs: 0, endMs: 0, text: "bad")]).isEmpty)
+}
+
+@Test func fallbackChaptersProducesSingleChapterForOneCue() {
+    let cues = [makeCue(startMs: 4_000, endMs: 6_000, text: "only one line here")]
+    let chapters = ChapterGenerator.fallbackChapters(from: cues)
+    #expect(chapters.count == 1)
+    #expect(chapters.first?.startMs == 4_000)
+    #expect(chapters.first?.title == "Only one line here")
+}
+
+@Test func fallbackChaptersStartAtFirstCueAndStayAligned() {
+    let chapters = ChapterGenerator.fallbackChapters(from: longClipCues)
+    let cueStarts = Set(longClipCues.map(\.startMs))
+
+    #expect(!chapters.isEmpty)
+    #expect(chapters.count <= 6)
+    #expect(chapters.first?.startMs == longClipCues.first?.startMs)
+    #expect(chapters.allSatisfy { cueStarts.contains($0.startMs) })
+    #expect(chapters.map(\.startMs) == chapters.map(\.startMs).sorted())
+
+    var seen = Set<Int>()
+    for chapter in chapters {
+        #expect(seen.insert(chapter.startMs).inserted)
+    }
+}
+
+@Test func fallbackChaptersRespectMaxChapterLimit() {
+    let chapters = ChapterGenerator.fallbackChapters(from: longClipCues, maxChapters: 2)
+    #expect(chapters.count == 2)
+}
+
+@Test func fallbackChaptersProduceFewChaptersForShortClips() {
+    let cues = [
+        makeCue(startMs: 0, endMs: 1_500, text: "quick opening line"),
+        makeCue(startMs: 2_000, endMs: 3_500, text: "quick closing line"),
+    ]
+    let chapters = ChapterGenerator.fallbackChapters(from: cues)
+    #expect(chapters.count == 2)
+    #expect(chapters.map(\.startMs) == [0, 2_000])
+}
+
+@Test func fallbackChaptersIgnoreInvalidCues() {
+    let cues = [
+        makeCue(startMs: 0, endMs: 1_000, text: "valid first"),
+        makeCue(startMs: 5_000, endMs: 4_000, text: "reversed timing"),
+        makeCue(startMs: 9_000, endMs: 9_000, text: "zero span"),
+        makeCue(startMs: 12_000, endMs: 13_000, text: "valid second"),
+    ]
+    let chapters = ChapterGenerator.fallbackChapters(from: cues)
+    #expect(!chapters.isEmpty)
+    #expect(chapters.allSatisfy { $0.startMs == 0 || $0.startMs == 12_000 })
+}
+
+@Test func fallbackChapterTitlesAreCleanAndCapitalized() {
+    let cues = [
+        makeCue(startMs: 0, endMs: 2_000, text: "Ann: hello world, this is great!"),
+        makeCue(startMs: 20_000, endMs: 22_000, text: "bob   builds the   final section."),
+        makeCue(startMs: 40_000, endMs: 42_000, text: "closing thoughts and wrap up now"),
+    ]
+    let chapters = ChapterGenerator.fallbackChapters(from: cues)
+
+    #expect(chapters.first?.title == "Hello world this is great")
+    for chapter in chapters {
+        let words = chapter.title.split(whereSeparator: \.isWhitespace)
+        #expect(!words.isEmpty)
+        #expect(words.count <= 5)
+        #expect(chapter.title == chapter.title.trimmingCharacters(in: .whitespacesAndNewlines))
+        #expect(!chapter.title.hasSuffix("."))
+        #expect(!chapter.title.hasSuffix("!"))
+        #expect(!chapter.title.contains(":"))
+    }
+}
+
+@Test func fallbackChaptersAreDeterministic() {
+    let first = ChapterGenerator.fallbackChapters(from: longClipCues)
+    let second = ChapterGenerator.fallbackChapters(from: longClipCues)
+    #expect(first.map(\.startMs) == second.map(\.startMs))
+    #expect(first.map(\.title) == second.map(\.title))
+}
+
+@Test func generatedChaptersAlignToCueTimestamps() {
+    let cues = [
+        makeCue(startMs: 0, endMs: 1_000, text: "a"),
+        makeCue(startMs: 5_000, endMs: 6_000, text: "b"),
+        makeCue(startMs: 10_000, endMs: 11_000, text: "c"),
+    ]
+    let raw = [
+        Chapter(startMs: 5_400, title: "  Middle   chapter "),
+        Chapter(startMs: 9_800, title: "Late"),
+        Chapter(startMs: 0, title: "Intro"),
+    ]
+
+    let aligned = ChapterCodec.alignChapters(raw, to: cues)
+    #expect(aligned.map(\.startMs) == [0, 5_000, 10_000])
+    #expect(aligned.map(\.title) == ["Intro", "Middle chapter", "Late"])
+}
+
+@Test func modelAvailabilityDescriptionIsSelfConsistent() async {
+    let generator = ChapterGenerator()
+    let (available, reason) = await generator.modelAvailabilityDescription()
+    if available {
+        #expect(reason == nil)
+    } else {
+        #expect(reason?.isEmpty == false)
+    }
+}
+
+@Test func generateChaptersAlwaysReturnsAlignedChapters() async {
+    let generator = ChapterGenerator()
+    let result = await generator.generateChapters(from: longClipCues)
+
+    #expect(!result.chapters.isEmpty)
+    #expect(result.elapsedSeconds >= 0)
+
+    let cueStarts = Set(longClipCues.map(\.startMs))
+    #expect(result.chapters.allSatisfy { cueStarts.contains($0.startMs) })
+    #expect(result.chapters.map(\.startMs) == result.chapters.map(\.startMs).sorted())
+
+    if case .fallback(let reason) = result.source {
+        #expect(!reason.isEmpty)
+    }
+}
+
+@Test func generateChaptersFallsBackForEmptyTranscript() async {
+    let generator = ChapterGenerator()
+    let result = await generator.generateChapters(from: [])
+    #expect(result.chapters.isEmpty)
+}
