@@ -16,6 +16,11 @@ let package = Package(
             dependencies: ["SubVidCore"],
             path: "Sources/SubVidEngine"
         ),
+        .executableTarget(
+            name: "SubVidBench",
+            dependencies: ["SubVidCore", "SubVidEngine"],
+            path: "Sources/SubVidBench"
+        ),
         .testTarget(
             name: "SubVidCoreTests",
             dependencies: ["SubVidCore", "SubVidEngine"],
