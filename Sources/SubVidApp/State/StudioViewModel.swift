@@ -1,0 +1,535 @@
+import AppKit
+import AVFoundation
+import CoreMedia
+import Foundation
+import Observation
+import SubVidCore
+import SubVidEngine
+import SwiftData
+import UniformTypeIdentifiers
+
+// Removes AVFoundation observers off the main actor during deinit.
+private final class PlaybackObservation: @unchecked Sendable {
+    var onTime: (@Sendable (Int, Bool) -> Void)?
+    var onEnded: (@Sendable () -> Void)?
+
+    private var timeToken: Any?
+    private var endToken: NSObjectProtocol?
+    private weak var player: AVPlayer?
+
+    func start(player: AVPlayer) {
+        stop()
+        self.player = player
+
+        let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
+        timeToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
+            guard let self, let onTime = self.onTime else { return }
+            let seconds = CMTimeGetSeconds(time)
+            guard seconds.isFinite else { return }
+            let playing = player?.timeControlStatus == .playing
+            onTime(max(0, Int((seconds * 1000.0).rounded())), playing)
+        }
+
+        if let item = player.currentItem {
+            endToken = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                self?.onEnded?()
+            }
+        }
+    }
+
+    func stop() {
+        if let player, let timeToken {
+            player.removeTimeObserver(timeToken)
+        }
+        if let endToken {
+            NotificationCenter.default.removeObserver(endToken)
+        }
+        timeToken = nil
+        endToken = nil
+        player = nil
+        onTime = nil
+        onEnded = nil
+    }
+}
+
+private final class TranscriptionTaskBox: @unchecked Sendable {
+    var task: Task<Void, Never>?
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+}
+
+@MainActor
+@Observable
+final class StudioViewModel {
+    private let engine: SpeechTranscriptionEngine
+    private let chapterGenerator: ChapterGenerator
+    private let playbackObservation = PlaybackObservation()
+    private let taskBox = TranscriptionTaskBox()
+    private let waveformTaskBox = TranscriptionTaskBox()
+
+    init(
+        engine: SpeechTranscriptionEngine = SpeechTranscriptionEngine(),
+        chapterGenerator: ChapterGenerator = ChapterGenerator()
+    ) {
+        self.engine = engine
+        self.chapterGenerator = chapterGenerator
+    }
+
+    deinit {
+        playbackObservation.stop()
+        taskBox.cancel()
+        waveformTaskBox.cancel()
+    }
+
+    var mediaURL: URL?
+    var draftName: String = "Untitled Draft"
+    var activeDraftID: UUID?
+    var player: AVPlayer?
+    var currentTimeMs: Int = 0
+    var durationMs: Int = 0
+    var isPlaying: Bool = false
+    var waveformPeaks: [Float] = []
+
+    var language: SpeechLanguage = .en
+    var cues: [Cue] = []
+    var selectedCueID: UUID?
+    var chapters: [Chapter] = []
+    var chapterSourceNote: String?
+    var isGeneratingChapters: Bool = false
+
+    var isTranscribing: Bool = false
+    var stage: TranscriptionStage?
+    var progress: Double?
+    var volatileText: String?
+    var telemetry: TranscriptionTelemetry?
+    var errorMessage: String?
+
+    var showInspector: Bool = true
+    var isMediaImporterPresented: Bool = false
+    var isSubtitleImporterPresented: Bool = false
+    var isExporterPresented: Bool = false
+    var exportDocument: TextExportDocument = TextExportDocument(text: "")
+    var exportFilename: String = "subtitles"
+    var exportContentType: UTType = .plainText
+
+    var activeCue: Cue? {
+        SubtitleCodec.activeCue(in: cues, atMs: currentTimeMs)
+    }
+
+    var allCuesValid: Bool {
+        !cues.isEmpty && cues.allSatisfy(SubtitleCodec.isValidCue)
+    }
+
+    var selectedCue: Cue? {
+        guard let selectedCueID else { return nil }
+        return cues.first { $0.id == selectedCueID }
+    }
+
+    func loadMedia(url: URL, modelContext: ModelContext?, resetDraft: Bool = true) {
+        cancelTranscription()
+        waveformTaskBox.cancel()
+        detachPlayer()
+
+        mediaURL = url
+        currentTimeMs = 0
+        durationMs = 0
+        waveformPeaks = []
+        isPlaying = false
+        errorMessage = nil
+
+        if resetDraft {
+            activeDraftID = nil
+            draftName = url.deletingPathExtension().lastPathComponent
+            cues = []
+            chapters = []
+            selectedCueID = nil
+            chapterSourceNote = nil
+            telemetry = nil
+            stage = nil
+            progress = nil
+        }
+
+        let newPlayer = AVPlayer(url: url)
+        player = newPlayer
+        attachObservation(to: newPlayer)
+
+        waveformTaskBox.task = Task { [weak self] in
+            guard let self else { return }
+            let asset = AVURLAsset(url: url)
+            if let duration = try? await asset.load(.duration) {
+                let seconds = CMTimeGetSeconds(duration)
+                if seconds.isFinite && !Task.isCancelled {
+                    self.durationMs = max(0, Int((seconds * 1000.0).rounded()))
+                }
+            }
+            do {
+                let waveform = try await WaveformExtractor.extract(from: url)
+                guard !Task.isCancelled else { return }
+                self.waveformPeaks = waveform.peaks
+                if self.durationMs == 0 {
+                    self.durationMs = waveform.durationMs
+                }
+            } catch {
+                // Waveform decoding is best-effort; playback still works without peaks.
+            }
+        }
+
+        if let modelContext, resetDraft {
+            saveCurrentDraft(in: modelContext)
+        }
+    }
+
+    func loadSampleClip(modelContext: ModelContext?) {
+        guard let url = Bundle.module.url(forResource: "demo", withExtension: "mp3") else {
+            errorMessage = "The bundled demo clip is unavailable."
+            return
+        }
+        loadMedia(url: url, modelContext: modelContext)
+        startTranscription(modelContext: modelContext)
+    }
+
+    func startTranscription(modelContext: ModelContext?) {
+        guard let url = mediaURL else {
+            errorMessage = "Open a media file before transcribing."
+            return
+        }
+
+        cancelTranscription()
+        isTranscribing = true
+        stage = .preparingModel
+        progress = nil
+        volatileText = nil
+        telemetry = nil
+        errorMessage = nil
+        cues = []
+        selectedCueID = nil
+
+        let language = self.language
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                for try await event in self.engine.transcribe(url: url, language: language) {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .stage(let stage, let progress):
+                        self.stage = stage
+                        self.progress = progress
+                    case .partial(let partialCues, let text):
+                        self.cues = partialCues
+                        self.volatileText = text
+                    case .completed(let completedCues, let info):
+                        self.cues = completedCues
+                        self.volatileText = nil
+                        self.telemetry = info
+                        self.stage = .completed
+                        self.progress = 1
+                        if let modelContext {
+                            self.saveCurrentDraft(in: modelContext)
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                // User-initiated cancellation: no error to report.
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+            self.isTranscribing = false
+        }
+        taskBox.task = task
+    }
+
+    func cancelTranscription() {
+        taskBox.cancel()
+        isTranscribing = false
+        volatileText = nil
+        if stage != .completed {
+            stage = nil
+            progress = nil
+        }
+    }
+
+    func togglePlayPause() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func seek(toMs milliseconds: Int) {
+        let clamped = max(0, durationMs > 0 ? min(milliseconds, durationMs) : max(0, milliseconds))
+        currentTimeMs = clamped
+        player?.seek(
+            to: CMTime(value: Int64(clamped), timescale: 1000),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+    }
+
+    func jumpToPreviousCue() {
+        let starts = cues.filter(SubtitleCodec.isValidCue).map(\.startMs).sorted()
+        guard let target = starts.last(where: { $0 < currentTimeMs - 100 }) ?? starts.first else { return }
+        seek(toMs: target)
+        selectCue(atStartMs: target)
+    }
+
+    func jumpToNextCue() {
+        let starts = cues.filter(SubtitleCodec.isValidCue).map(\.startMs).sorted()
+        guard let target = starts.first(where: { $0 > currentTimeMs }) else { return }
+        seek(toMs: target)
+        selectCue(atStartMs: target)
+    }
+
+    func addCue() {
+        let start = currentTimeMs
+        let cue = Cue(startMs: start, endMs: start + 2_000, text: "New caption")
+        cues.append(cue)
+        selectedCueID = cue.id
+    }
+
+    func deleteCue(id: UUID) {
+        cues.removeAll { $0.id == id }
+        if selectedCueID == id {
+            selectedCueID = cues.first?.id
+        }
+    }
+
+    func updateCueTiming(id: UUID, startMs: Int, endMs: Int) {
+        guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        let upperBound = durationMs > 0 ? durationMs : max(startMs, endMs)
+        let start = max(0, min(startMs, upperBound))
+        let end = max(start + 100, min(endMs, max(upperBound, start + 100)))
+        cues[index].startMs = start
+        cues[index].endMs = end
+    }
+
+    func updateCueText(id: UUID, text: String) {
+        guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        cues[index].text = text
+    }
+
+    func updateCueSpeaker(id: UUID, speaker: String?) {
+        guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        cues[index].speaker = (trimmed?.isEmpty ?? true) ? nil : trimmed
+    }
+
+    func generateChapters(modelContext: ModelContext?) async {
+        guard !cues.isEmpty else {
+            chapterSourceNote = "Add subtitles before generating chapters."
+            return
+        }
+        isGeneratingChapters = true
+        defer { isGeneratingChapters = false }
+
+        let result = await chapterGenerator.generateChapters(from: cues)
+        chapters = result.chapters
+        switch result.source {
+        case .foundationModels:
+            chapterSourceNote = "Generated with Apple Foundation Models on this Mac."
+        case .fallback(let reason):
+            chapterSourceNote = "Heuristic fallback: \(reason)"
+        }
+        if let modelContext {
+            saveCurrentDraft(in: modelContext)
+        }
+    }
+
+    func addChapter() {
+        let chapter = Chapter(startMs: currentTimeMs, title: "New chapter")
+        chapters.append(chapter)
+    }
+
+    func deleteChapter(id: UUID) {
+        chapters.removeAll { $0.id == id }
+    }
+
+    func updateChapterTitle(id: UUID, title: String) {
+        guard let index = chapters.firstIndex(where: { $0.id == id }) else { return }
+        chapters[index].title = title
+    }
+
+    func importSubtitles(from url: URL, modelContext: ModelContext?) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let contents = String(decoding: data, as: UTF8.self)
+            cues = try SubtitleCodec.readSubtitles(contents)
+            selectedCueID = cues.first?.id
+            if mediaURL == nil {
+                draftName = url.deletingPathExtension().lastPathComponent
+            }
+            errorMessage = nil
+            if let modelContext {
+                saveCurrentDraft(in: modelContext)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func prepareSubtitleExport(format: SubtitleFormat) {
+        exportDocument = TextExportDocument(
+            text: SubtitleCodec.writeSubtitles(cues, format: format),
+            contentType: Self.contentType(for: format)
+        )
+        exportFilename = draftName.isEmpty ? "subtitles" : draftName
+        exportContentType = exportDocument.contentType
+        isExporterPresented = true
+    }
+
+    func prepareChapterExport(format: ChapterExportFormat) {
+        let text: String
+        switch format {
+        case .youtube:
+            text = ChapterCodec.formatYouTubeChapters(chapters)
+        case .webvtt:
+            text = ChapterCodec.formatWebVTTChapters(chapters, totalDurationMs: durationMs > 0 ? durationMs : nil)
+        }
+        exportDocument = TextExportDocument(
+            text: text,
+            contentType: format == .youtube ? .plainText : TextExportDocument.vttType
+        )
+        let baseName = draftName.isEmpty ? "chapters" : "\(draftName)-chapters"
+        exportFilename = baseName
+        exportContentType = exportDocument.contentType
+        isExporterPresented = true
+    }
+
+    func copyYouTubeChapters() {
+        let text = ChapterCodec.formatYouTubeChapters(chapters)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    func saveCurrentDraft(in modelContext: ModelContext) {
+        if let activeDraftID,
+           let existing = fetchDraft(id: activeDraftID, in: modelContext) {
+            existing.name = draftName
+            existing.update(cues: cues, chapters: chapters, language: language, mediaURL: mediaURL)
+        } else {
+            let draft = SavedDraft(
+                name: draftName,
+                mediaURLString: mediaURL?.absoluteString,
+                languageRawValue: language.rawValue,
+                cuesJSON: Self.encode(cues),
+                chaptersJSON: Self.encode(chapters),
+                updatedAt: .now
+            )
+            modelContext.insert(draft)
+            activeDraftID = draft.id
+        }
+        try? modelContext.save()
+    }
+
+    func loadDraft(_ draft: SavedDraft) {
+        cancelTranscription()
+        activeDraftID = draft.id
+        draftName = draft.name
+        language = draft.language
+        cues = draft.decodedCues()
+        chapters = draft.decodedChapters()
+        selectedCueID = cues.first?.id
+        chapterSourceNote = nil
+        telemetry = nil
+        errorMessage = nil
+        if let url = draft.mediaURL, FileManager.default.fileExists(atPath: url.path) {
+            loadMedia(url: url, modelContext: nil, resetDraft: false)
+        } else {
+            waveformTaskBox.cancel()
+            detachPlayer()
+            mediaURL = nil
+            waveformPeaks = []
+            durationMs = cues.map(\.endMs).max() ?? 0
+            currentTimeMs = 0
+            isPlaying = false
+        }
+    }
+
+    func deleteDraft(_ draft: SavedDraft, in modelContext: ModelContext) {
+        modelContext.delete(draft)
+        try? modelContext.save()
+        if activeDraftID == draft.id {
+            activeDraftID = nil
+        }
+    }
+
+    @discardableResult
+    func handleDroppedURLs(_ urls: [URL], modelContext: ModelContext?) -> Bool {
+        var handled = false
+        for url in urls {
+            switch url.pathExtension.lowercased() {
+            case "srt", "vtt":
+                importSubtitles(from: url, modelContext: modelContext)
+                handled = true
+            case "mp3", "m4a", "wav", "aac", "flac", "mp4", "mov", "m4v":
+                loadMedia(url: url, modelContext: modelContext)
+                handled = true
+            default:
+                continue
+            }
+        }
+        return handled
+    }
+
+    private func attachObservation(to player: AVPlayer) {
+        playbackObservation.onTime = { [weak self] milliseconds, playing in
+            MainActor.assumeIsolated {
+                self?.currentTimeMs = milliseconds
+                self?.isPlaying = playing
+            }
+        }
+        playbackObservation.onEnded = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.isPlaying = false
+            }
+        }
+        playbackObservation.start(player: player)
+    }
+
+    private func detachPlayer() {
+        playbackObservation.stop()
+        player?.pause()
+        player = nil
+    }
+
+    private func selectCue(atStartMs startMs: Int) {
+        selectedCueID = cues.first { $0.startMs == startMs }?.id
+    }
+
+    private func fetchDraft(id: UUID, in context: ModelContext) -> SavedDraft? {
+        let descriptor = FetchDescriptor<SavedDraft>(predicate: #Predicate { $0.id == id })
+        return try? context.fetch(descriptor).first
+    }
+
+    private static func encode<T: Encodable>(_ value: T) -> Data {
+        (try? JSONEncoder().encode(value)) ?? Data()
+    }
+
+    private static func contentType(for format: SubtitleFormat) -> UTType {
+        switch format {
+        case .srt: return srtType
+        case .vtt: return vttType
+        case .txt: return .plainText
+        }
+    }
+
+    private static var srtType: UTType { TextExportDocument.srtType }
+    private static var vttType: UTType { TextExportDocument.vttType }
+}
