@@ -1,0 +1,232 @@
+import SwiftUI
+import SubVidCore
+
+struct CueEditorListView: View {
+    let viewModel: StudioViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+
+            List {
+                ForEach(viewModel.cues) { cue in
+                    CueRow(
+                        cue: cue,
+                        viewModel: viewModel,
+                        isSelected: cue.id == viewModel.selectedCueID,
+                        isActive: cue.id == viewModel.activeCue?.id
+                    )
+                    .listRowSeparator(.hidden)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewModel.selectedCueID = cue.id
+                    }
+                }
+
+                if let volatile = viewModel.volatileText, !volatile.isEmpty {
+                    volatilePreviewRow(volatile)
+                }
+            }
+            .listStyle(.inset)
+            .overlay {
+                if viewModel.cues.isEmpty && viewModel.volatileText == nil {
+                    emptyState
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Cue editor")
+        .accessibilityValue("\(viewModel.cues.count) cues")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text("Cues (\(viewModel.cues.count))")
+                .font(.headline)
+
+            if !viewModel.allCuesValid && !viewModel.cues.isEmpty {
+                Label("Invalid cue", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            Spacer()
+
+            Button {
+                viewModel.addCue()
+            } label: {
+                Label("Add Cue", systemImage: "plus")
+            }
+            .accessibilityHint("Adds a cue at the current playhead position.")
+
+            Button(role: .destructive) {
+                if let selectedCueID = viewModel.selectedCueID {
+                    viewModel.deleteCue(id: selectedCueID)
+                }
+            } label: {
+                Label("Delete Selected", systemImage: "trash")
+            }
+            .disabled(viewModel.selectedCueID == nil)
+            .accessibilityHint("Deletes the selected cue.")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Text("No subtitles yet")
+                .font(.callout.weight(.medium))
+            Text("Transcribe media or import an SRT/VTT file to populate this list.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+
+    private func volatilePreviewRow(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Listening…")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(text)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .listRowSeparator(.hidden)
+        .accessibilityLabel("Streaming transcription preview")
+        .accessibilityValue(text)
+    }
+}
+
+private struct CueRow: View {
+    let cue: Cue
+    let viewModel: StudioViewModel
+    let isSelected: Bool
+    let isActive: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                viewModel.selectedCueID = cue.id
+                viewModel.seek(toMs: cue.startMs)
+            } label: {
+                Image(systemName: "play.circle.fill")
+                    .font(.title3)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Play cue at \(SubtitleCodec.formatCueTime(cue.startMs))")
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    CueTimeField(milliseconds: cue.startMs) { newValue in
+                        viewModel.updateCueTiming(id: cue.id, startMs: newValue, endMs: cue.endMs)
+                    }
+
+                    Text("-->")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    CueTimeField(milliseconds: cue.endMs) { newValue in
+                        viewModel.updateCueTiming(id: cue.id, startMs: cue.startMs, endMs: newValue)
+                    }
+
+                    TextField("Speaker", text: speakerBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                        .accessibilityLabel("Speaker label")
+
+                    if !SubtitleCodec.isValidCue(cue) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("Timing must start at or after zero, end after it starts, and include text.")
+                            .accessibilityLabel("Invalid cue: check timing and text")
+                    }
+
+                    if isActive {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .foregroundStyle(.tint)
+                            .accessibilityLabel("Currently playing")
+                    }
+                }
+
+                TextField("Cue text", text: textBinding, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...4)
+                    .accessibilityLabel("Cue text")
+            }
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+        )
+    }
+
+    private var textBinding: Binding<String> {
+        Binding(
+            get: { cue.text },
+            set: { viewModel.updateCueText(id: cue.id, text: $0) }
+        )
+    }
+
+    private var speakerBinding: Binding<String> {
+        Binding(
+            get: { cue.speaker ?? "" },
+            set: { viewModel.updateCueSpeaker(id: cue.id, speaker: $0) }
+        )
+    }
+}
+
+private struct CueTimeField: View {
+    let milliseconds: Int
+    let onCommit: (Int) -> Void
+
+    @State private var text: String = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField("00:00:00,000", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(.body, design: .monospaced))
+            .frame(width: 118)
+            .focused($isFocused)
+            .onSubmit(commit)
+            .onAppear { text = SubtitleCodec.formatCueTime(milliseconds) }
+            .onChange(of: isFocused) { _, focused in
+                if !focused {
+                    commit()
+                }
+            }
+            .onChange(of: milliseconds) { _, newValue in
+                if !isFocused {
+                    text = SubtitleCodec.formatCueTime(newValue)
+                }
+            }
+            .accessibilityLabel("Cue time")
+            .accessibilityValue(SubtitleCodec.formatCueTime(milliseconds))
+    }
+
+    private func commit() {
+        if let parsed = SubtitleCodec.parseCueTime(text) {
+            onCommit(parsed)
+            text = SubtitleCodec.formatCueTime(parsed)
+        } else {
+            text = SubtitleCodec.formatCueTime(milliseconds)
+        }
+    }
+}
+
+#Preview {
+    CueEditorListView(viewModel: StudioViewModel())
+        .frame(width: 640, height: 320)
+}
