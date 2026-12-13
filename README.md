@@ -7,7 +7,7 @@ Sub Vid for macOS turns audio and video into editable subtitles and chapter mark
 - Transcribe English or Mandarin on-device with Apple's `SpeechAnalyzer`. Choose **Try English Sample** (`Cmd+Shift+O`) to run the included 16-second clip with two synthetic voices.
 - Watch synced subtitles over `AVKit` `AVPlayerView` while scrubbing a SwiftUI `Canvas` waveform. Click anywhere on the waveform to seek, click a cue span to select it, or drag the start and end handles to adjust cue timing.
 - Drop audio, video, SRT, or WebVTT files onto the window, or use the file picker (`Cmd+O` / `Cmd+I`). Edit cue times, speaker labels, and text inline with live validation. Drafts persist locally with SwiftData.
-- Generate editable chapter titles anchored to validated cue timestamps using Apple's on-device `FoundationModels` (`Cmd+Shift+G`), with a deterministic pause-and-interval fallback when Apple Intelligence is unavailable.
+- Generate editable chapter titles anchored to validated cue timestamps using Apple's on-device `FoundationModels` (`Cmd+Shift+G`), with a pause-and-interval fallback if the model is unavailable or returns no usable chapters.
 - Export subtitles as SRT (`Cmd+E`), WebVTT, or plain text (byte-compatible with `sub-vid`), and export or copy chapters for YouTube descriptions or WebVTT chapter tracks.
 - Navigate with native macOS menu commands (`Cmd+Return` to play or pause, `Cmd+[` and `Cmd+]` to jump between cues, `Cmd+T` to transcribe, `Cmd+.` to cancel, `Cmd+Option+I` to toggle the inspector) and VoiceOver labels, hints, and adjustable waveform scrubbing.
 
@@ -47,9 +47,17 @@ flowchart LR
 
 `WaveformExtractor` decodes mono float samples into normalized peak buckets rendered in a SwiftUI `Canvas` alongside clickable cue regions and draggable edge handles.
 
-`ChapterGenerator` checks `SystemLanguageModel.default.availability` and prompts a `LanguageModelSession` for `@Generable` structured chapter items referencing real cue indices, then aligns and deduplicates timestamps through `ChapterCodec.alignChapters`. If Apple Intelligence is turned off, unsupported, or not ready, it falls back to deterministic silence-gap and interval segmentation and reports the reason in the inspector.
+### Chapter generation
+
+`SpeechAnalyzer` transcribes the audio. You can also import an SRT or WebVTT file and skip transcription. Press `Cmd+Shift+G` to generate chapters from the current subtitles.
+
+`ChapterGenerator` asks Foundation Models for a title and a subtitle cue index per chapter. It discards empty titles and out-of-range indices, uses the corresponding cue start times and removes duplicate timestamps. If the draft, cues or chapters change during generation, the editor discards the pending result.
+
+If the model is unavailable, throws an error or returns no usable suggestions, the inspector explains why the app used the fallback. It starts at the first valid cue, prioritises pauses of at least 1.2 seconds and fills remaining slots at regular cue intervals. To limit extra splits, the fallback uses up to two chapters for transcripts under 30 seconds, three for those under a minute and six by default for longer transcripts. You can edit the titles before exporting.
 
 ## Sample benchmark
+
+This benchmark measures transcription only. It does not evaluate chapter boundaries or titles.
 
 The benchmark uses the same included 16-second `demo.mp3` clip (`48` reference words, ignoring case and punctuation). On this Apple M5 Pro (macOS ARM64), `SubVidBench` ran once to warm up and three times for timing from the start of `SpeechAnalyzer` inference to completed cues. The web app rows are the reference measurements from [Sub Vid](https://github.com/volt2054/sub-vid#sample-benchmark) in headless Chrome on macOS ARM64 with speaker detection off.
 

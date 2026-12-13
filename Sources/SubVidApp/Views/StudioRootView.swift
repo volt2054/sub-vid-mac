@@ -131,6 +131,7 @@ struct StudioRootView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .accessibilityLabel("Transcription language")
             }
 

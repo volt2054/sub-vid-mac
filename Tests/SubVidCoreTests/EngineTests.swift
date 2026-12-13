@@ -1,6 +1,6 @@
 import Foundation
 import SubVidCore
-import SubVidEngine
+@testable import SubVidEngine
 import Testing
 
 private func makeCue(startMs: Int, endMs: Int, text: String, speaker: String? = nil) -> Cue {
@@ -68,6 +68,37 @@ private let longClipCues: [Cue] = [
     for chapter in chapters {
         #expect(seen.insert(chapter.startMs).inserted)
     }
+}
+
+@Test func fallbackChaptersLimitShortClipsAndPreferLongPauses() {
+    let chapters = ChapterGenerator.fallbackChapters(from: longClipCues)
+    #expect(chapters.map(\.startMs) == [0, 25_000, 40_000])
+}
+
+@Test func fallbackChaptersUseTranscriptDuration() {
+    let cues = (0..<6).map { index in
+        let start = 90_000 + index * 5_000
+        return makeCue(startMs: start, endMs: start + 4_000, text: "Cue")
+    }
+    for (duration, expected) in [(29_999, 2), (30_000, 3), (59_999, 3), (60_000, 6)] {
+        var transcript = cues
+        transcript[5].endMs = 90_000 + duration
+        #expect(ChapterGenerator.fallbackChapters(from: transcript).count == expected)
+    }
+}
+
+@Test func generatedChapterRequiresRealCueAndNonemptyTitle() {
+    for index in [-1, longClipCues.count] {
+        let item = GeneratedChapterItem(cueIndex: index, title: "Invalid")
+        #expect(item.chapter(in: longClipCues) == nil)
+    }
+    let blank = GeneratedChapterItem(cueIndex: 0, title: "  \n")
+    #expect(blank.chapter(in: longClipCues) == nil)
+
+    let item = GeneratedChapterItem(cueIndex: 2, title: "  New topic  ")
+    let chapter = item.chapter(in: longClipCues)
+    #expect(chapter?.startMs == 9_000)
+    #expect(chapter?.title == "New topic")
 }
 
 @Test func fallbackChaptersRespectMaxChapterLimit() {

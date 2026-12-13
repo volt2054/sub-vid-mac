@@ -37,7 +37,9 @@ struct ChaptersInspectorView: View {
                 Text("Chapters")
                     .font(.headline)
                 Spacer()
-                availabilityBadge
+                if viewModel.chapterSourceNote == nil {
+                    availabilityBadge
+                }
             }
 
             Button {

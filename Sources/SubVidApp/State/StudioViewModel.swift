@@ -209,6 +209,7 @@ final class StudioViewModel {
         telemetry = nil
         errorMessage = nil
         cues = []
+        chapterSourceNote = nil
         selectedCueID = nil
 
         let language = self.language
@@ -325,20 +326,25 @@ final class StudioViewModel {
     }
 
     func generateChapters(modelContext: ModelContext?) async {
-        guard !cues.isEmpty else {
-            chapterSourceNote = "Add subtitles before generating chapters."
+        guard cues.contains(where: SubtitleCodec.isValidCue) else {
+            chapterSourceNote = "Add valid subtitles before generating chapters."
             return
         }
         isGeneratingChapters = true
         defer { isGeneratingChapters = false }
 
-        let result = await chapterGenerator.generateChapters(from: cues)
+        let draftID = activeDraftID
+        let transcript = cues
+        let previousChapters = chapters
+        let result = await chapterGenerator.generateChapters(from: transcript)
+        guard activeDraftID == draftID, cues == transcript, chapters == previousChapters else { return }
+
         chapters = result.chapters
         switch result.source {
         case .foundationModels:
             chapterSourceNote = "Generated with Apple Foundation Models on this Mac."
         case .fallback(let reason):
-            chapterSourceNote = "Heuristic fallback: \(reason)"
+            chapterSourceNote = "Using pauses and intervals. \(reason)"
         }
         if let modelContext {
             saveCurrentDraft(in: modelContext)
@@ -370,6 +376,7 @@ final class StudioViewModel {
             let data = try Data(contentsOf: url)
             let contents = String(decoding: data, as: UTF8.self)
             cues = try SubtitleCodec.readSubtitles(contents)
+            chapterSourceNote = nil
             selectedCueID = cues.first?.id
             if mediaURL == nil {
                 draftName = url.deletingPathExtension().lastPathComponent

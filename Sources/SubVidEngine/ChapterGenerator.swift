@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import OSLog
 import SubVidCore
 
 public enum ChapterGenerationSource: Sendable, Equatable {
@@ -32,6 +33,12 @@ struct GeneratedChapterItem: Sendable {
 
     @Guide(description: "Short, factual chapter title in 2 to 6 words.")
     var title: String
+
+    func chapter(in cues: [Cue]) -> Chapter? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cues.indices.contains(cueIndex), !trimmed.isEmpty else { return nil }
+        return Chapter(startMs: cues[cueIndex].startMs, title: trimmed)
+    }
 }
 
 public actor ChapterGenerator {
@@ -94,13 +101,7 @@ public actor ChapterGenerator {
                 generating: GeneratedChapterList.self
             )
 
-            let mapped: [Chapter] = response.content.chapters.compactMap { item in
-                let index = min(max(0, item.cueIndex), validCues.count - 1)
-                let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty else { return nil }
-                return Chapter(startMs: validCues[index].startMs, title: title)
-            }
-
+            let mapped = response.content.chapters.compactMap { $0.chapter(in: validCues) }
             let aligned = ChapterCodec.alignChapters(mapped, to: validCues)
             guard !aligned.isEmpty else {
                 return ChapterGenerationResult(
@@ -116,9 +117,10 @@ public actor ChapterGenerator {
                 elapsedSeconds: Self.elapsed(from: startedAt)
             )
         } catch {
+            Logger().error("Chapter generation failed: \(error.localizedDescription)")
             return ChapterGenerationResult(
                 chapters: Self.fallbackChapters(from: validCues),
-                source: .fallback(reason: error.localizedDescription),
+                source: .fallback(reason: "The on-device model could not generate chapters. You can retry or edit these titles."),
                 elapsedSeconds: Self.elapsed(from: startedAt)
             )
         }
@@ -130,19 +132,14 @@ public actor ChapterGenerator {
             .sorted { $0.startMs < $1.startMs }
         guard let first = valid.first else { return [] }
 
-        let limit = max(1, maxChapters)
-        let span = max(0, (valid.last?.startMs ?? first.startMs) - first.startMs)
-
-        let desired: Int
-        if valid.count == 1 {
-            desired = 1
-        } else if span < 30_000 {
-            desired = 2
-        } else {
-            desired = limit
+        let duration = valid.reduce(first.endMs) { max($0, $1.endMs) } - first.startMs
+        let limit: Int
+        switch duration {
+        case ..<30_000: limit = 2
+        case ..<60_000: limit = 3
+        default: limit = maxChapters
         }
-        let count = min(desired, valid.count, limit)
-        guard count > 0 else { return [] }
+        let count = max(1, min(limit, valid.count, maxChapters))
 
         var boundaries: [Int] = [0]
 
@@ -153,19 +150,15 @@ public actor ChapterGenerator {
             }
         for index in pauses {
             if boundaries.count >= count { break }
-            if !boundaries.contains(index) {
-                boundaries.append(index)
-            }
+            boundaries.append(index)
         }
 
-        var step = 1
-        while boundaries.count < count {
-            let candidate = min(valid.count - 1, step * valid.count / count)
+        for step in 1..<count {
+            if boundaries.count == count { break }
+            let candidate = step * valid.count / count
             if !boundaries.contains(candidate) {
                 boundaries.append(candidate)
             }
-            step += 1
-            if step > valid.count { break }
         }
 
         let chapters = boundaries
