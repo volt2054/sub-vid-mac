@@ -203,3 +203,72 @@ private let longClipCues: [Cue] = [
     let result = await generator.generateChapters(from: [])
     #expect(result.chapters.isEmpty)
 }
+
+@Test func translationPreservesTimingAndSpeakerLabels() async throws {
+    let first = makeCue(startMs: 1_000, endMs: 3_500, text: "Hello world", speaker: "Speaker 1")
+    let invalid = makeCue(startMs: 4_000, endMs: 3_000, text: "Bad timing")
+    let second = makeCue(startMs: 5_000, endMs: 7_250, text: "Open the editor", speaker: "Speaker 2")
+
+    let translator = SubtitleTranslator()
+    let result = try await translator.translate(
+        cues: [first, invalid, second],
+        from: .en,
+        to: .zh
+    ) { batch in
+        #expect(batch.count == 2)
+        return [
+            first.id: "  你好世界  ",
+            second.id: "打开编辑器",
+        ]
+    }
+
+    #expect(result.sourceLanguage == .en)
+    #expect(result.targetLanguage == .zh)
+    #expect(result.elapsedSeconds >= 0)
+    #expect(result.cues.count == 2)
+    #expect(result.cues[0].id == first.id)
+    #expect(result.cues[0].startMs == 1_000)
+    #expect(result.cues[0].endMs == 3_500)
+    #expect(result.cues[0].speaker == "Speaker 1")
+    #expect(result.cues[0].text == "你好世界")
+    #expect(result.cues[1].id == second.id)
+    #expect(result.cues[1].speaker == "Speaker 2")
+    #expect(result.cues[1].text == "打开编辑器")
+}
+
+@Test func translationKeepsOriginalTextWhenResponseIsBlankOrMissing() async throws {
+    let first = makeCue(startMs: 0, endMs: 1_000, text: "Keep me")
+    let second = makeCue(startMs: 1_000, endMs: 2_000, text: "Translate me")
+
+    let translator = SubtitleTranslator()
+    let result = try await translator.translate(cues: [first, second], from: .en, to: .zh) { _ in
+        [first.id: "   ", second.id: "翻译我"]
+    }
+
+    #expect(result.cues[0].text == "Keep me")
+    #expect(result.cues[1].text == "翻译我")
+}
+
+@Test func translationRejectsEmptyOrInvalidTranscripts() async {
+    let translator = SubtitleTranslator()
+    await #expect(throws: SubtitleTranslationError.noValidCues) {
+        try await translator.translate(
+            cues: [makeCue(startMs: 1_000, endMs: 1_000, text: "Zero span")],
+            from: .en,
+            to: .zh
+        ) { _ in [:] }
+    }
+}
+
+@Test func translationAvailabilityReturnsConsistentStatus() async {
+    let translator = SubtitleTranslator()
+    let status = await translator.availability(from: .en, to: .zh)
+    switch status {
+    case .installed:
+        break
+    case .downloadRequired(let note), .unsupported(let note):
+        #expect(!note.isEmpty)
+    }
+    #expect(SpeechLanguage.en.translationTarget == .zh)
+    #expect(SpeechLanguage.zh.translationTarget == .en)
+}

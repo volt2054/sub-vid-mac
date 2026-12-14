@@ -53,6 +53,20 @@ public enum SpeechLanguage: String, CaseIterable, Identifiable, Codable, Sendabl
         }
     }
 
+    public var translationLocaleIdentifier: String {
+        switch self {
+        case .en: return "en-US"
+        case .zh: return "zh-Hans"
+        }
+    }
+
+    public var translationTarget: SpeechLanguage {
+        switch self {
+        case .en: return .zh
+        case .zh: return .en
+        }
+    }
+
     public var locale: Locale { Locale(identifier: localeIdentifier) }
 }
 
@@ -206,6 +220,23 @@ public enum SubtitleCodec {
     public static func activeCue(in cues: [Cue], atMs milliseconds: Int) -> Cue? {
         cues.first { cue in
             isValidCue(cue) && cue.startMs <= milliseconds && milliseconds < cue.endMs
+        }
+    }
+
+    public static func applyingTranslations(_ translatedByCueID: [UUID: String], to cues: [Cue]) -> [Cue] {
+        cues.map { cue in
+            guard let translated = translatedByCueID[cue.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !translated.isEmpty
+            else {
+                return cue
+            }
+            return Cue(
+                id: cue.id,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                text: translated,
+                speaker: cue.speaker
+            )
         }
     }
 
