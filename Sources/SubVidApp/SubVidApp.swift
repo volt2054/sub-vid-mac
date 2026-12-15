@@ -94,6 +94,12 @@ struct StudioCommands: Commands {
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(viewModel.cues.isEmpty || viewModel.isGeneratingChapters)
 
+            Button("Translate to \(viewModel.language.translationTarget.displayName)") {
+                Task { await viewModel.translateSubtitles() }
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(!viewModel.allCuesValid || viewModel.isTranslating)
+
             Button("Toggle Inspector") {
                 viewModel.showInspector.toggle()
             }

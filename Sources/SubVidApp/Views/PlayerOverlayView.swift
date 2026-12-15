@@ -37,7 +37,7 @@ struct PlayerOverlayView: View {
                 emptyState
             }
 
-            if let cue = viewModel.activeCue {
+            if let cue = viewModel.activeDisplayCue {
                 subtitleOverlay(for: cue)
             }
         }

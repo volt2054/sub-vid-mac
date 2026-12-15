@@ -70,16 +70,19 @@ private final class TranscriptionTaskBox: @unchecked Sendable {
 final class StudioViewModel {
     private let engine: SpeechTranscriptionEngine
     private let chapterGenerator: ChapterGenerator
+    private let translator: SubtitleTranslator
     private let playbackObservation = PlaybackObservation()
     private let taskBox = TranscriptionTaskBox()
     private let waveformTaskBox = TranscriptionTaskBox()
 
     init(
         engine: SpeechTranscriptionEngine = SpeechTranscriptionEngine(),
-        chapterGenerator: ChapterGenerator = ChapterGenerator()
+        chapterGenerator: ChapterGenerator = ChapterGenerator(),
+        translator: SubtitleTranslator = SubtitleTranslator()
     ) {
         self.engine = engine
         self.chapterGenerator = chapterGenerator
+        self.translator = translator
     }
 
     deinit {
@@ -104,6 +107,13 @@ final class StudioViewModel {
     var chapterSourceNote: String?
     var isGeneratingChapters: Bool = false
 
+    var translatedCues: [Cue] = []
+    var translatedLanguage: SpeechLanguage?
+    var translationElapsedSeconds: Double?
+    var translationStatusNote: String?
+    var isTranslating: Bool = false
+    var showTranslatedOverlay: Bool = false
+
     var isTranscribing: Bool = false
     var stage: TranscriptionStage?
     var progress: Double?
@@ -121,6 +131,13 @@ final class StudioViewModel {
 
     var activeCue: Cue? {
         SubtitleCodec.activeCue(in: cues, atMs: currentTimeMs)
+    }
+
+    var activeDisplayCue: Cue? {
+        if showTranslatedOverlay, !translatedCues.isEmpty {
+            return SubtitleCodec.activeCue(in: translatedCues, atMs: currentTimeMs)
+        }
+        return activeCue
     }
 
     var allCuesValid: Bool {
@@ -151,6 +168,7 @@ final class StudioViewModel {
             chapters = []
             selectedCueID = nil
             chapterSourceNote = nil
+            clearTranslation()
             telemetry = nil
             stage = nil
             progress = nil
@@ -210,6 +228,7 @@ final class StudioViewModel {
         errorMessage = nil
         cues = []
         chapterSourceNote = nil
+        clearTranslation()
         selectedCueID = nil
 
         let language = self.language
@@ -365,6 +384,62 @@ final class StudioViewModel {
         chapters[index].title = title
     }
 
+    func translateSubtitles() async {
+        guard cues.contains(where: SubtitleCodec.isValidCue) else {
+            translationStatusNote = "Add valid subtitles before translating."
+            return
+        }
+
+        isTranslating = true
+        translationStatusNote = nil
+        defer { isTranslating = false }
+
+        let draftID = activeDraftID
+        let transcript = cues
+        let source = language
+        let target = language.translationTarget
+
+        do {
+            let result = try await translator.translate(cues: transcript, from: source, to: target)
+            guard activeDraftID == draftID, cues == transcript, language == source else { return }
+            translatedCues = result.cues
+            translatedLanguage = result.targetLanguage
+            translationElapsedSeconds = result.elapsedSeconds
+            translationStatusNote = String(
+                format: "%@ · %.2f s · %d cues",
+                result.targetLanguage.displayName,
+                result.elapsedSeconds,
+                result.cues.count
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            guard activeDraftID == draftID, cues == transcript, language == source else { return }
+            translationStatusNote = error.localizedDescription
+        }
+    }
+
+    func clearTranslation() {
+        translatedCues = []
+        translatedLanguage = nil
+        translationElapsedSeconds = nil
+        translationStatusNote = nil
+        showTranslatedOverlay = false
+    }
+
+    func prepareTranslatedSubtitleExport(format: SubtitleFormat) {
+        guard !translatedCues.isEmpty else { return }
+        exportDocument = TextExportDocument(
+            text: SubtitleCodec.writeSubtitles(translatedCues, format: format),
+            contentType: Self.contentType(for: format)
+        )
+        let suffix = (translatedLanguage ?? language.translationTarget).rawValue
+        let baseName = draftName.isEmpty ? "subtitles" : draftName
+        exportFilename = "\(baseName)-\(suffix)"
+        exportContentType = exportDocument.contentType
+        isExporterPresented = true
+    }
+
     func importSubtitles(from url: URL, modelContext: ModelContext?) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
@@ -377,6 +452,7 @@ final class StudioViewModel {
             let contents = String(decoding: data, as: UTF8.self)
             cues = try SubtitleCodec.readSubtitles(contents)
             chapterSourceNote = nil
+            clearTranslation()
             selectedCueID = cues.first?.id
             if mediaURL == nil {
                 draftName = url.deletingPathExtension().lastPathComponent
@@ -454,6 +530,7 @@ final class StudioViewModel {
         chapters = draft.decodedChapters()
         selectedCueID = cues.first?.id
         chapterSourceNote = nil
+        clearTranslation()
         telemetry = nil
         errorMessage = nil
         if let url = draft.mediaURL, FileManager.default.fileExists(atPath: url.path) {

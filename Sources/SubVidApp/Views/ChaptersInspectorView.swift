@@ -16,6 +16,8 @@ struct ChaptersInspectorView: View {
             VStack(alignment: .leading, spacing: 18) {
                 chaptersSection
                 Divider()
+                translationSection
+                Divider()
                 exportSection
             }
             .padding(16)
@@ -151,6 +153,78 @@ struct ChaptersInspectorView: View {
             get: { chapter.title },
             set: { viewModel.updateChapterTitle(id: chapter.id, title: $0) }
         )
+    }
+
+    private var translationSection: some View {
+        let target = viewModel.language.translationTarget
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Translation")
+                .font(.headline)
+
+            Button {
+                Task { await viewModel.translateSubtitles() }
+            } label: {
+                Label(
+                    viewModel.isTranslating ? "Translating…" : "Translate to \(target.displayName)",
+                    systemImage: "translate"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .disabled(!viewModel.allCuesValid || viewModel.isTranslating)
+            .accessibilityHint("Translates the current subtitles on this Mac while keeping cue timings.")
+
+            if let note = viewModel.translationStatusNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Translation status")
+                    .accessibilityValue(note)
+            }
+
+            if !viewModel.translatedCues.isEmpty {
+                Toggle("Show on video", isOn: $viewModel.showTranslatedOverlay)
+                    .font(.caption)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(viewModel.translatedCues.prefix(6)) { cue in
+                        Button {
+                            viewModel.seek(toMs: cue.startMs)
+                        } label: {
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(ChapterCodec.formatYouTubeTimestamp(cue.startMs))
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Text(cue.speaker.map { "\($0): \(cue.text)" } ?? cue.text)
+                                    .font(.caption)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if viewModel.translatedCues.count > 6 {
+                        Text("+\(viewModel.translatedCues.count - 6) more cues in export")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                )
+
+                HStack(spacing: 8) {
+                    Button("SRT") { viewModel.prepareTranslatedSubtitleExport(format: .srt) }
+                        .accessibilityLabel("Export translated SRT")
+                    Button("WebVTT") { viewModel.prepareTranslatedSubtitleExport(format: .vtt) }
+                        .accessibilityLabel("Export translated WebVTT")
+                    Button("Plain Text") { viewModel.prepareTranslatedSubtitleExport(format: .txt) }
+                        .accessibilityLabel("Export translated plain text")
+                }
+                .controlSize(.small)
+            }
+        }
     }
 
     private var exportSection: some View {
