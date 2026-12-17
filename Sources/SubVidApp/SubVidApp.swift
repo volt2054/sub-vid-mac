@@ -53,6 +53,12 @@ struct StudioCommands: Commands {
             }
             .keyboardShortcut("e", modifiers: .command)
             .disabled(!viewModel.allCuesValid)
+
+            Button("Export Subtitled MP4…") {
+                viewModel.exportSubtitledVideo(format: .mp4)
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(!viewModel.canExportVideo)
         }
 
         CommandGroup(after: .sidebar) {

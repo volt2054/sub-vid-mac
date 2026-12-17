@@ -71,24 +71,29 @@ final class StudioViewModel {
     private let engine: SpeechTranscriptionEngine
     private let chapterGenerator: ChapterGenerator
     private let translator: SubtitleTranslator
+    private let videoExporter: SubtitleVideoExporter
     private let playbackObservation = PlaybackObservation()
     private let taskBox = TranscriptionTaskBox()
     private let waveformTaskBox = TranscriptionTaskBox()
+    private let videoExportTaskBox = TranscriptionTaskBox()
 
     init(
         engine: SpeechTranscriptionEngine = SpeechTranscriptionEngine(),
         chapterGenerator: ChapterGenerator = ChapterGenerator(),
-        translator: SubtitleTranslator = SubtitleTranslator()
+        translator: SubtitleTranslator = SubtitleTranslator(),
+        videoExporter: SubtitleVideoExporter = SubtitleVideoExporter()
     ) {
         self.engine = engine
         self.chapterGenerator = chapterGenerator
         self.translator = translator
+        self.videoExporter = videoExporter
     }
 
     deinit {
         playbackObservation.stop()
         taskBox.cancel()
         waveformTaskBox.cancel()
+        videoExportTaskBox.cancel()
     }
 
     var mediaURL: URL?
@@ -98,6 +103,7 @@ final class StudioViewModel {
     var currentTimeMs: Int = 0
     var durationMs: Int = 0
     var isPlaying: Bool = false
+    var hasVideoTrack: Bool = false
     var waveformPeaks: [Float] = []
 
     var language: SpeechLanguage = .en
@@ -120,6 +126,11 @@ final class StudioViewModel {
     var volatileText: String?
     var telemetry: TranscriptionTelemetry?
     var errorMessage: String?
+
+    var isExportingVideo: Bool = false
+    var videoExportProgress: Double?
+    var videoExportNote: String?
+    var lastExportedVideoURL: URL?
 
     var showInspector: Bool = true
     var isMediaImporterPresented: Bool = false
@@ -144,6 +155,10 @@ final class StudioViewModel {
         !cues.isEmpty && cues.allSatisfy(SubtitleCodec.isValidCue)
     }
 
+    var canExportVideo: Bool {
+        hasVideoTrack && allCuesValid && !isExportingVideo
+    }
+
     var selectedCue: Cue? {
         guard let selectedCueID else { return nil }
         return cues.first { $0.id == selectedCueID }
@@ -151,14 +166,18 @@ final class StudioViewModel {
 
     func loadMedia(url: URL, modelContext: ModelContext?, resetDraft: Bool = true) {
         cancelTranscription()
+        cancelVideoExport()
         waveformTaskBox.cancel()
         detachPlayer()
 
         mediaURL = url
         currentTimeMs = 0
         durationMs = 0
+        hasVideoTrack = false
         waveformPeaks = []
         isPlaying = false
+        videoExportNote = nil
+        lastExportedVideoURL = nil
         errorMessage = nil
 
         if resetDraft {
@@ -181,6 +200,9 @@ final class StudioViewModel {
         waveformTaskBox.task = Task { [weak self] in
             guard let self else { return }
             let asset = AVURLAsset(url: url)
+            if let tracks = try? await asset.loadTracks(withMediaType: .video), !Task.isCancelled {
+                self.hasVideoTrack = !tracks.isEmpty
+            }
             if let duration = try? await asset.load(.duration) {
                 let seconds = CMTimeGetSeconds(duration)
                 if seconds.isFinite && !Task.isCancelled {
@@ -440,6 +462,78 @@ final class StudioViewModel {
         isExporterPresented = true
     }
 
+    func exportSubtitledVideo(format: VideoExportFormat = .mp4) {
+        guard let sourceURL = mediaURL, hasVideoTrack else {
+            errorMessage = VideoExportError.noVideoTrack.localizedDescription
+            return
+        }
+        let cuesToBurn = (showTranslatedOverlay && !translatedCues.isEmpty) ? translatedCues : cues
+        guard cuesToBurn.contains(where: SubtitleCodec.isValidCue) else {
+            errorMessage = VideoExportError.noValidCues.localizedDescription
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format == .mp4 ? .mpeg4Movie : .quickTimeMovie]
+        panel.canCreateDirectories = true
+        let baseName = draftName.isEmpty ? "video" : draftName
+        let suffix = (showTranslatedOverlay && !translatedCues.isEmpty)
+            ? "-\((translatedLanguage ?? language.translationTarget).rawValue)-subtitled"
+            : "-subtitled"
+        panel.nameFieldStringValue = "\(baseName)\(suffix).\(format.fileExtension)"
+
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+
+        cancelVideoExport()
+        isExportingVideo = true
+        videoExportProgress = 0
+        videoExportNote = nil
+        lastExportedVideoURL = nil
+        errorMessage = nil
+
+        videoExportTaskBox.task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await self.videoExporter.export(
+                    sourceURL: sourceURL,
+                    cues: cuesToBurn,
+                    to: destinationURL,
+                    format: format
+                ) { [weak self] fraction in
+                    Task { @MainActor in
+                        self?.videoExportProgress = fraction
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self.lastExportedVideoURL = result.outputURL
+                self.videoExportNote = String(
+                    format: "Exported %d×%d %@ · %.2f s",
+                    result.renderWidth,
+                    result.renderHeight,
+                    format.rawValue.uppercased(),
+                    result.elapsedSeconds
+                )
+            } catch is CancellationError {
+                self.videoExportNote = "Video export cancelled."
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+            self.isExportingVideo = false
+            self.videoExportProgress = nil
+        }
+    }
+
+    func cancelVideoExport() {
+        videoExportTaskBox.cancel()
+        isExportingVideo = false
+        videoExportProgress = nil
+    }
+
+    func revealExportedVideo() {
+        guard let url = lastExportedVideoURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
     func importSubtitles(from url: URL, modelContext: ModelContext?) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
@@ -537,8 +631,10 @@ final class StudioViewModel {
             loadMedia(url: url, modelContext: nil, resetDraft: false)
         } else {
             waveformTaskBox.cancel()
+            cancelVideoExport()
             detachPlayer()
             mediaURL = nil
+            hasVideoTrack = false
             waveformPeaks = []
             durationMs = cues.map(\.endMs).max() ?? 0
             currentTimeMs = 0

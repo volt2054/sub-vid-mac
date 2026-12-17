@@ -60,6 +60,9 @@ struct StudioRootView: View {
                 viewModel.saveCurrentDraft(in: modelContext)
             }
         }
+        .onChange(of: viewModel.language) { _, _ in
+            viewModel.clearTranslation()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if viewModel.isTranscribing {

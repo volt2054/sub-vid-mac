@@ -255,6 +255,62 @@ struct ChaptersInspectorView: View {
 
             Divider()
 
+            Text("Burned-in video")
+                .font(.subheadline.weight(.semibold))
+
+            if viewModel.isExportingVideo {
+                HStack(spacing: 8) {
+                    if let progress = viewModel.videoExportProgress {
+                        ProgressView(value: progress, total: 1)
+                            .accessibilityLabel("Video export progress")
+                            .accessibilityValue("\(Int(progress * 100)) percent")
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Button("Cancel") {
+                        viewModel.cancelVideoExport()
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button("Export MP4…") { viewModel.exportSubtitledVideo(format: .mp4) }
+                        .disabled(!viewModel.canExportVideo)
+                        .accessibilityHint("Renders subtitles directly into an MP4 video.")
+                    Button("Export MOV…") { viewModel.exportSubtitledVideo(format: .mov) }
+                        .disabled(!viewModel.canExportVideo)
+                        .accessibilityHint("Renders subtitles directly into a QuickTime movie.")
+                }
+                .controlSize(.small)
+
+                if !viewModel.hasVideoTrack {
+                    Text("Load a video file (MP4 or MOV) to burn subtitles into video.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if viewModel.showTranslatedOverlay && !viewModel.translatedCues.isEmpty {
+                    Text("Will burn in the translated subtitles shown on the preview.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let note = viewModel.videoExportNote {
+                HStack(spacing: 8) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if viewModel.lastExportedVideoURL != nil {
+                        Button("Reveal") {
+                            viewModel.revealExportedVideo()
+                        }
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            Divider()
+
             Text("Last transcription")
                 .font(.subheadline.weight(.semibold))
 
