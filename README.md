@@ -8,7 +8,8 @@ Sub Vid for macOS turns audio and video into editable subtitles and chapter mark
 - Watch synced subtitles over `AVKit` `AVPlayerView` while scrubbing a SwiftUI `Canvas` waveform. Click anywhere on the waveform to seek, click a cue span to select it, or drag the start and end handles to adjust cue timing.
 - Drop audio, video, SRT, or WebVTT files onto the window, or use the file picker (`Cmd+O` / `Cmd+I`). Edit cue times, speaker labels, and text inline with live validation. Drafts persist locally with SwiftData.
 - Generate editable chapter titles anchored to validated cue timestamps using Apple's on-device `FoundationModels` (`Cmd+Shift+G`), with a pause-and-interval fallback if the model is unavailable or returns no usable chapters.
-- Export subtitles as SRT (`Cmd+E`), WebVTT, or plain text (byte-compatible with `sub-vid`), and export or copy chapters for YouTube descriptions or WebVTT chapter tracks.
+- Translate subtitles between English and Mandarin on-device with Apple's `Translation` framework (`Cmd+Shift+L`), preserving cue timings and speaker labels, previewing translated captions on the video, and exporting a separate translated SRT, WebVTT, or plain text file.
+- Export subtitles as SRT (`Cmd+E`), WebVTT, or plain text (byte-compatible with `sub-vid`), export or copy chapters for YouTube descriptions or WebVTT chapter tracks, or burn subtitles directly into an MP4 or MOV video (`Cmd+Shift+E`).
 - Navigate with native macOS menu commands (`Cmd+Return` to play or pause, `Cmd+[` and `Cmd+]` to jump between cues, `Cmd+T` to transcribe, `Cmd+.` to cancel, `Cmd+Option+I` to toggle the inspector) and VoiceOver labels, hints, and adjustable waveform scrubbing.
 
 ## Run locally
@@ -41,6 +42,10 @@ flowchart LR
   G --> H[SwiftData drafts and SRT/VTT export]
   G --> I[FoundationModels @Generable chapters]
   I --> J[YouTube and WebVTT chapters]
+  G --> K[Apple Translation on-device]
+  K --> L[Translated SRT/VTT]
+  G --> M[AVVideoComposition + CATextLayer]
+  M --> N[Burned-in MP4 or MOV]
 ```
 
 `SpeechTranscriptionEngine` is a Swift `actor` that decodes the media's audio track into Linear PCM buffers matching `SpeechAnalyzer.bestAvailableAudioFormat`, streams them into `SpeechTranscriber` off the main thread, and yields stage updates, volatile previews, finalized cues, and `ContinuousClock` elapsed-time telemetry over an `AsyncThrowingStream`. Cancelling during transcription cancels the task and calls `analyzer.cancelAndFinishNow()`.
@@ -54,6 +59,12 @@ flowchart LR
 `ChapterGenerator` asks Foundation Models for a title and a subtitle cue index per chapter. It discards empty titles and out-of-range indices, uses the corresponding cue start times and removes duplicate timestamps. If the draft, cues or chapters change during generation, the editor discards the pending result.
 
 If the model is unavailable, throws an error or returns no usable suggestions, the inspector explains why the app used the fallback. It starts at the first valid cue, prioritises pauses of at least 1.2 seconds and fills remaining slots at regular cue intervals. To limit extra splits, the fallback uses up to two chapters for transcripts under 30 seconds, three for those under a minute and six by default for longer transcripts. You can edit the titles before exporting.
+
+### Translation and burned-in video export
+
+`SubtitleTranslator` checks `LanguageAvailability` and uses `TranslationSession(installedSource:target:)` to translate valid cues in a batch while preserving cue IDs, timestamps, and speaker labels. If the English and Chinese language packs are not installed yet, the inspector directs you to System Settings to download them.
+
+`SubtitleVideoExporter` builds an `AVVideoComposition` with `AVVideoCompositionCoreAnimationTool` and discrete `CAKeyframeAnimation` opacity keyframes over CoreText-measured `CATextLayer` overlays, then renders to H.264 MP4 or QuickTime MOV via `AVAssetExportSession` with live progress and task cancellation.
 
 ## Sample benchmark
 
@@ -76,7 +87,7 @@ This short synthetic clip measures the demo workflow. Accuracy on conversational
 Zero third-party dependencies and no `WKWebView`. Everything is built on Apple system frameworks and organized into Swift Package targets:
 
 - `SubVidCore`: SRT, WebVTT, plain text, and YouTube/WebVTT chapter parsers, validators, and serializers compatible with `sub-vid/src/subtitles.ts`.
-- `SubVidEngine`: `Speech` (`SpeechAnalyzer`, `SpeechTranscriber`, `AssetInventory`), `AVFoundation` (`AVAssetReader` waveform extraction), and `FoundationModels` (`@Generable`, `LanguageModelSession`) chapter generation.
+- `SubVidEngine`: `Speech` (`SpeechAnalyzer`, `SpeechTranscriber`, `AssetInventory`), `AVFoundation` (`AVAssetReader` waveform extraction and `AVVideoComposition` / `AVAssetExportSession` burned-in video export), `Translation` (`TranslationSession`, `LanguageAvailability`), and `FoundationModels` (`@Generable`, `LanguageModelSession`) chapter generation.
 - `SubVidApp`: Native macOS `SwiftUI`, `AVKit` (`AVPlayerView`), and `SwiftData` studio application with `demo.mp3` bundled as a package resource.
 - `SubVidBench`: Command-line benchmark runner for `demo.mp3` or any local audio/video file.
-- `SubVidCoreTests`: Swift Testing (`@Test`, `#expect`) suite covering subtitle codecs, chapter alignment, waveform downsampling, and chapter generation.
+- `SubVidCoreTests`: Swift Testing (`@Test`, `#expect`) suite covering subtitle codecs, chapter alignment, waveform downsampling, chapter generation, translation, and burned-in MP4 export.
