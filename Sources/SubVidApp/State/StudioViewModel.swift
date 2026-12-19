@@ -108,6 +108,9 @@ final class StudioViewModel {
 
     var language: SpeechLanguage = .en
     var cues: [Cue] = []
+    private(set) var undoStack: [[Cue]] = []
+    private(set) var redoStack: [[Cue]] = []
+    private var editingField: String?
     var selectedCueID: UUID?
     var chapters: [Chapter] = []
     var chapterSourceNote: String?
@@ -332,7 +335,39 @@ final class StudioViewModel {
         selectCue(atStartMs: target)
     }
 
+    private func saveUndo(field: String? = nil) {
+        if let field, field == editingField { return }
+        editingField = field
+        redoStack.removeAll()
+        undoStack.append(cues)
+        if undoStack.count > 30 { undoStack.removeFirst() }
+    }
+
+    func finishEditing() {
+        editingField = nil
+    }
+
+    func undoEdit(redo: Bool = false) {
+        guard let previous = redo ? redoStack.popLast() : undoStack.popLast() else { return }
+        finishEditing()
+        if redo {
+            undoStack.append(cues)
+        } else {
+            redoStack.append(cues)
+        }
+        cues = previous
+        if selectedCue == nil { selectedCueID = cues.first?.id }
+        translationStatusNote = nil
+    }
+
+    private func resetHistory() {
+        finishEditing()
+        undoStack.removeAll()
+        redoStack.removeAll()
+    }
+
     func addCue() {
+        saveUndo()
         let start = currentTimeMs
         let cue = Cue(startMs: start, endMs: start + 2_000, text: "New caption")
         cues.append(cue)
@@ -340,6 +375,7 @@ final class StudioViewModel {
     }
 
     func deleteCue(id: UUID) {
+        saveUndo()
         cues.removeAll { $0.id == id }
         if selectedCueID == id {
             selectedCueID = cues.first?.id
@@ -351,18 +387,23 @@ final class StudioViewModel {
         let upperBound = durationMs > 0 ? durationMs : max(startMs, endMs)
         let start = max(0, min(startMs, upperBound))
         let end = max(start + 100, min(endMs, max(upperBound, start + 100)))
+        guard cues[index].startMs != start || cues[index].endMs != end else { return }
+        saveUndo()
         cues[index].startMs = start
         cues[index].endMs = end
     }
 
     func updateCueText(id: UUID, text: String) {
         guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        guard cues[index].text != text else { return }
+        saveUndo(field: "text-\(id)")
         cues[index].text = text
     }
 
     func updateCueSpeaker(id: UUID, speaker: String?) {
         guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        saveUndo(field: "speaker-\(id)")
         cues[index].speaker = (trimmed?.isEmpty ?? true) ? nil : trimmed
     }
 
@@ -407,7 +448,7 @@ final class StudioViewModel {
     }
 
     func translateSubtitles() async {
-        guard cues.contains(where: SubtitleCodec.isValidCue) else {
+        guard allCuesValid else {
             translationStatusNote = "Add valid subtitles before translating."
             return
         }
@@ -442,6 +483,7 @@ final class StudioViewModel {
     }
 
     func clearTranslation() {
+        resetHistory()
         translatedCues = []
         translatedLanguage = nil
         translationElapsedSeconds = nil

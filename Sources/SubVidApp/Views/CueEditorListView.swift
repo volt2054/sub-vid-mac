@@ -4,28 +4,34 @@ import SubVidCore
 struct CueEditorListView: View {
     let viewModel: StudioViewModel
 
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
 
-            List {
-                ForEach(viewModel.cues) { cue in
-                    CueRow(
-                        cue: cue,
-                        viewModel: viewModel,
-                        isSelected: cue.id == viewModel.selectedCueID,
-                        isActive: cue.id == viewModel.activeCue?.id
-                    )
-                    .listRowSeparator(.hidden)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        viewModel.selectedCueID = cue.id
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(viewModel.cues) { cue in
+                        CueRow(
+                            cue: cue,
+                            viewModel: viewModel,
+                            isSelected: cue.id == viewModel.selectedCueID,
+                            isActive: cue.id == viewModel.activeCue?.id
+                        )
+                        .listRowSeparator(.hidden)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            viewModel.selectedCueID = cue.id
+                        }
+                    }
+
+                    if let volatile = viewModel.volatileText, !volatile.isEmpty {
+                        volatilePreviewRow(volatile)
                     }
                 }
-
-                if let volatile = viewModel.volatileText, !volatile.isEmpty {
-                    volatilePreviewRow(volatile)
+                .onChange(of: viewModel.selectedCueID) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
                 }
             }
             .listStyle(.inset)
@@ -35,6 +41,7 @@ struct CueEditorListView: View {
                 }
             }
         }
+        .disabled(viewModel.isTranscribing)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cue editor")
         .accessibilityValue("\(viewModel.cues.count) cues")
@@ -54,10 +61,30 @@ struct CueEditorListView: View {
             Spacer()
 
             Button {
+                viewModel.undoEdit()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .disabled(viewModel.undoStack.isEmpty)
+            .help("Undo")
+            .accessibilityLabel("Undo")
+
+            Button {
+                viewModel.undoEdit(redo: true)
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .disabled(viewModel.redoStack.isEmpty)
+            .help("Redo")
+            .accessibilityLabel("Redo")
+
+            Button {
                 viewModel.addCue()
             } label: {
                 Label("Add Cue", systemImage: "plus")
+                    .labelStyle(.iconOnly)
             }
+            .help("Add Cue")
             .accessibilityHint("Adds a cue at the current playhead position.")
 
             Button(role: .destructive) {
@@ -66,7 +93,9 @@ struct CueEditorListView: View {
                 }
             } label: {
                 Label("Delete Selected", systemImage: "trash")
+                    .labelStyle(.iconOnly)
             }
+            .help("Delete Selected")
             .disabled(viewModel.selectedCueID == nil)
             .accessibilityHint("Deletes the selected cue.")
         }
@@ -108,6 +137,10 @@ struct CueEditorListView: View {
 }
 
 private struct CueRow: View {
+    private enum Field {
+        case speaker, text
+    }
+    @FocusState private var editing: Field?
     let cue: Cue
     let viewModel: StudioViewModel
     let isSelected: Bool
@@ -140,6 +173,7 @@ private struct CueRow: View {
                     }
 
                     TextField("Speaker", text: speakerBinding)
+                        .focused($editing, equals: .speaker)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 110)
                         .accessibilityLabel("Speaker label")
@@ -159,11 +193,13 @@ private struct CueRow: View {
                 }
 
                 TextField("Cue text", text: textBinding, axis: .vertical)
+                    .focused($editing, equals: .text)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
                     .accessibilityLabel("Cue text")
             }
         }
+        .onChange(of: editing) { _, _ in viewModel.finishEditing() }
         .padding(.vertical, 5)
         .padding(.horizontal, 6)
         .background(
