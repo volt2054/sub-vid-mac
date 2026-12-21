@@ -182,6 +182,10 @@ struct ChaptersInspectorView: View {
             }
 
             if viewModel.hasTranslation {
+                Button("Export bilingual SRT") {
+                    viewModel.prepareTranslatedSubtitleExport(format: .srt, bilingual: true)
+                }
+                .disabled(!viewModel.allCuesValid)
                 if viewModel.cues.contains(where: { $0.translation?.isEmpty != false }) {
                     Text("Missing translations use the original text.")
                         .font(.caption)

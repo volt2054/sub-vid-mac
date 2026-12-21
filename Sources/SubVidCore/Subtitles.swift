@@ -193,7 +193,7 @@ public enum SubtitleCodec {
         return cues
     }
 
-    public static func writeSubtitles(_ cues: [Cue], format: SubtitleFormat) -> String {
+    public static func writeSubtitles(_ cues: [Cue], format: SubtitleFormat, bilingual: Bool = false) -> String {
         let rendered: [String] = cues.enumerated().map { index, cue in
             let speaker = (cue.speaker ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let caption = speaker.isEmpty ? cue.text : "\(speaker): \(cue.text)"
@@ -202,7 +202,10 @@ public enum SubtitleCodec {
                 return caption
             }
 
-            let line = collapseWhitespace(caption)
+            var line = collapseWhitespace(caption)
+            if bilingual, let translation = cue.translation, !collapseWhitespace(translation).isEmpty {
+                line += "\n" + collapseWhitespace(translation)
+            }
             let separator = format == .vtt ? "." : ","
             let timing = "\(formatCueTime(cue.startMs, separator: separator)) --> \(formatCueTime(cue.endMs, separator: separator))"
 

@@ -513,13 +513,13 @@ final class StudioViewModel {
         showTranslatedOverlay = false
     }
 
-    func prepareTranslatedSubtitleExport(format: SubtitleFormat) {
+    func prepareTranslatedSubtitleExport(format: SubtitleFormat, bilingual: Bool = false) {
         guard hasTranslation, allCuesValid else { return }
         exportDocument = TextExportDocument(
-            text: SubtitleCodec.writeSubtitles(translatedCues, format: format),
+            text: SubtitleCodec.writeSubtitles(bilingual ? cues : translatedCues, format: format, bilingual: bilingual),
             contentType: Self.contentType(for: format)
         )
-        let suffix = (translatedLanguage ?? language.translationTarget).rawValue
+        let suffix = bilingual ? "bilingual" : (translatedLanguage ?? language.translationTarget).rawValue
         let baseName = draftName.isEmpty ? "subtitles" : draftName
         exportFilename = "\(baseName)-\(suffix)"
         exportContentType = exportDocument.contentType

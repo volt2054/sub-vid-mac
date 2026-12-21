@@ -315,3 +315,10 @@ import Testing
     #expect(SpeechLanguage.zh.localeIdentifier == "zh-CN")
     #expect(SpeechLanguage.en.locale.identifier == "en-US")
 }
+
+@Test func bilingualExportKeepsBothLinesAndSpeaker() {
+    var cue = Cue(startMs: 0, endMs: 1000, text: "Hello", speaker: "A")
+    cue.translation = "你好"
+    #expect(SubtitleCodec.writeSubtitles([cue], format: .srt, bilingual: true).contains("A: Hello\n你好\n"))
+    #expect(!SubtitleCodec.writeSubtitles([cue], format: .srt).contains("你好"))
+}
