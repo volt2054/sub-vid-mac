@@ -6,6 +6,7 @@ public struct Cue: Identifiable, Hashable, Codable, Sendable {
     public var endMs: Int
     public var text: String
     public var speaker: String?
+    public var translation: String?
 
     public init(id: UUID = UUID(), startMs: Int, endMs: Int, text: String, speaker: String? = nil) {
         self.id = id

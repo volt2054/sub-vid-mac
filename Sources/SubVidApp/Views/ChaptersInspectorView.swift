@@ -170,7 +170,7 @@ struct ChaptersInspectorView: View {
                 )
                 .frame(maxWidth: .infinity)
             }
-            .disabled(!viewModel.allCuesValid || viewModel.isTranslating)
+            .disabled(!viewModel.allCuesValid || viewModel.isTranslating || viewModel.isTranscribing)
             .accessibilityHint("Translates the current subtitles on this Mac while keeping cue timings.")
 
             if let note = viewModel.translationStatusNote {
@@ -181,7 +181,12 @@ struct ChaptersInspectorView: View {
                     .accessibilityValue(note)
             }
 
-            if !viewModel.translatedCues.isEmpty {
+            if viewModel.hasTranslation {
+                if viewModel.cues.contains(where: { $0.translation?.isEmpty != false }) {
+                    Text("Missing translations use the original text.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Show on video", isOn: $viewModel.showTranslatedOverlay)
                     .font(.caption)
 
@@ -288,7 +293,7 @@ struct ChaptersInspectorView: View {
                     Text("Load a video file (MP4 or MOV) to burn subtitles into video.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if viewModel.showTranslatedOverlay && !viewModel.translatedCues.isEmpty {
+                } else if viewModel.showTranslatedOverlay && viewModel.hasTranslation {
                     Text("Will burn in the translated subtitles shown on the preview.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

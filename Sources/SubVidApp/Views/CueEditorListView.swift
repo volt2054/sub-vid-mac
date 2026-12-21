@@ -138,7 +138,7 @@ struct CueEditorListView: View {
 
 private struct CueRow: View {
     private enum Field {
-        case speaker, text
+        case speaker, text, translation
     }
     @FocusState private var editing: Field?
     let cue: Cue
@@ -192,11 +192,19 @@ private struct CueRow: View {
                     }
                 }
 
-                TextField("Cue text", text: textBinding, axis: .vertical)
-                    .focused($editing, equals: .text)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
-                    .accessibilityLabel("Cue text")
+                HStack(alignment: .top) {
+                    TextField("Cue text", text: textBinding, axis: .vertical)
+                        .focused($editing, equals: .text)
+                        .accessibilityLabel("Cue text")
+                    TextField("Translation", text: Binding(
+                        get: { cue.translation ?? "" },
+                        set: { viewModel.updateTranslation(id: cue.id, text: $0) }
+                    ), axis: .vertical)
+                    .focused($editing, equals: .translation)
+                    .accessibilityLabel("Translation")
+                }
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
             }
         }
         .onChange(of: editing) { _, _ in viewModel.finishEditing() }

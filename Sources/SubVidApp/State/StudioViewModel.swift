@@ -116,7 +116,20 @@ final class StudioViewModel {
     var chapterSourceNote: String?
     var isGeneratingChapters: Bool = false
 
-    var translatedCues: [Cue] = []
+    var hasTranslation: Bool {
+        cues.contains { $0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    }
+
+    var translatedCues: [Cue] {
+        guard hasTranslation else { return [] }
+        return cues.map { cue in
+            var translated = cue
+            if let text = cue.translation?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                translated.text = text
+            }
+            return translated
+        }
+    }
     var translatedLanguage: SpeechLanguage?
     var translationElapsedSeconds: Double?
     var translationStatusNote: String?
@@ -148,10 +161,11 @@ final class StudioViewModel {
     }
 
     var activeDisplayCue: Cue? {
-        if showTranslatedOverlay, !translatedCues.isEmpty {
-            return SubtitleCodec.activeCue(in: translatedCues, atMs: currentTimeMs)
+        guard var cue = activeCue else { return nil }
+        if showTranslatedOverlay, let text = cue.translation?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            cue.text = text
         }
-        return activeCue
+        return cue
     }
 
     var allCuesValid: Bool {
@@ -400,6 +414,12 @@ final class StudioViewModel {
         cues[index].text = text
     }
 
+    func updateTranslation(id: UUID, text: String) {
+        guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        saveUndo(field: "translation-\(id)")
+        cues[index].translation = text
+    }
+
     func updateCueSpeaker(id: UUID, speaker: String?) {
         guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -465,7 +485,10 @@ final class StudioViewModel {
         do {
             let result = try await translator.translate(cues: transcript, from: source, to: target)
             guard activeDraftID == draftID, cues == transcript, language == source else { return }
-            translatedCues = result.cues
+            saveUndo()
+            for (index, translated) in result.cues.enumerated() {
+                cues[index].translation = translated.text
+            }
             translatedLanguage = result.targetLanguage
             translationElapsedSeconds = result.elapsedSeconds
             translationStatusNote = String(
@@ -482,9 +505,8 @@ final class StudioViewModel {
         }
     }
 
-    func clearTranslation() {
+    private func clearTranslation() {
         resetHistory()
-        translatedCues = []
         translatedLanguage = nil
         translationElapsedSeconds = nil
         translationStatusNote = nil
@@ -492,7 +514,7 @@ final class StudioViewModel {
     }
 
     func prepareTranslatedSubtitleExport(format: SubtitleFormat) {
-        guard !translatedCues.isEmpty else { return }
+        guard hasTranslation, allCuesValid else { return }
         exportDocument = TextExportDocument(
             text: SubtitleCodec.writeSubtitles(translatedCues, format: format),
             contentType: Self.contentType(for: format)
@@ -509,7 +531,7 @@ final class StudioViewModel {
             errorMessage = VideoExportError.noVideoTrack.localizedDescription
             return
         }
-        let cuesToBurn = (showTranslatedOverlay && !translatedCues.isEmpty) ? translatedCues : cues
+        let cuesToBurn = (showTranslatedOverlay && hasTranslation) ? translatedCues : cues
         guard cuesToBurn.contains(where: SubtitleCodec.isValidCue) else {
             errorMessage = VideoExportError.noValidCues.localizedDescription
             return
@@ -519,7 +541,7 @@ final class StudioViewModel {
         panel.allowedContentTypes = [format == .mp4 ? .mpeg4Movie : .quickTimeMovie]
         panel.canCreateDirectories = true
         let baseName = draftName.isEmpty ? "video" : draftName
-        let suffix = (showTranslatedOverlay && !translatedCues.isEmpty)
+        let suffix = (showTranslatedOverlay && hasTranslation)
             ? "-\((translatedLanguage ?? language.translationTarget).rawValue)-subtitled"
             : "-subtitled"
         panel.nameFieldStringValue = "\(baseName)\(suffix).\(format.fileExtension)"
