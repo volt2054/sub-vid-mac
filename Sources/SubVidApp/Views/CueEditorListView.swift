@@ -4,6 +4,7 @@ import SubVidCore
 struct CueEditorListView: View {
     let viewModel: StudioViewModel
 
+    @State private var showChecks = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -32,6 +33,11 @@ struct CueEditorListView: View {
                 }
                 .onChange(of: viewModel.selectedCueID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: showChecks) { _, visible in
+                    if !visible, let id = viewModel.selectedCueID {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
                 }
             }
             .listStyle(.inset)
@@ -77,6 +83,30 @@ struct CueEditorListView: View {
             .disabled(viewModel.redoStack.isEmpty)
             .help("Redo")
             .accessibilityLabel("Redo")
+
+            Button("Check") { showChecks = true }
+                .disabled(!viewModel.allCuesValid)
+                .popover(isPresented: $showChecks) {
+                    let issues = SubtitleCodec.checkCues(viewModel.cues)
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            if issues.isEmpty {
+                                Text("No timing or reading speed issues found.")
+                            }
+                            ForEach(issues, id: \.index) { issue in
+                                Button("\(issue.index + 1) · \(issue.message)") {
+                                    let cue = viewModel.cues[issue.index]
+                                    viewModel.selectedCueID = cue.id
+                                    viewModel.seek(toMs: cue.startMs)
+                                    showChecks = false
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding()
+                    }
+                    .frame(width: 340, height: 200)
+                }
 
             Button {
                 viewModel.addCue()

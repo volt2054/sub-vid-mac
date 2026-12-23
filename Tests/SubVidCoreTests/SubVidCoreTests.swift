@@ -322,3 +322,14 @@ import Testing
     #expect(SubtitleCodec.writeSubtitles([cue], format: .srt, bilingual: true).contains("A: Hello\n你好\n"))
     #expect(!SubtitleCodec.writeSubtitles([cue], format: .srt).contains("你好"))
 }
+
+@Test func checksShortAndFastCuesAgainstLatestEndTime() {
+    let issues = SubtitleCodec.checkCues([
+        Cue(startMs: 0, endMs: 3000, text: "One"),
+        Cue(startMs: 1000, endMs: 1200, text: "Hello"),
+        Cue(startMs: 2000, endMs: 3000, text: "Two")
+    ])
+    #expect(issues.map(\.index) == [1, 2])
+    #expect(issues.first?.message == "Overlap or out of order · Under 0.5 s · Over 20 characters/s")
+    #expect(issues.last?.message == "Overlap or out of order")
+}

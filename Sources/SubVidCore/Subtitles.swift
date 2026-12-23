@@ -221,6 +221,26 @@ public enum SubtitleCodec {
         return header + body + "\n"
     }
 
+    public static func checkCues(_ cues: [Cue]) -> [(index: Int, message: String)] {
+        var previousEnd = 0
+        var issues: [(index: Int, message: String)] = []
+        for (index, cue) in cues.enumerated() where isValidCue(cue) {
+            var messages: [String] = []
+            let duration = cue.endMs - cue.startMs
+            if cue.startMs < previousEnd { messages.append("Overlap or out of order") }
+            previousEnd = max(previousEnd, cue.endMs)
+            if duration < 500 { messages.append("Under 0.5 s") }
+            let count = cue.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+            if Double(count) * 1000 > Double(duration) * 20 {
+                messages.append("Over 20 characters/s")
+            }
+            if !messages.isEmpty {
+                issues.append((index, messages.joined(separator: " · ")))
+            }
+        }
+        return issues
+    }
+
     public static func activeCue(in cues: [Cue], atMs milliseconds: Int) -> Cue? {
         cues.first { cue in
             isValidCue(cue) && cue.startMs <= milliseconds && milliseconds < cue.endMs
