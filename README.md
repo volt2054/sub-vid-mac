@@ -9,6 +9,8 @@ Sub Vid for macOS turns audio and video into editable subtitles and chapter mark
 - Drop audio, video, SRT, or WebVTT files onto the window, or use the file picker (`Cmd+O` / `Cmd+I`). Edit cue times, speaker labels, and text inline with live validation. Drafts persist locally with SwiftData.
 - Generate editable chapter titles anchored to validated cue timestamps using Apple's on-device `FoundationModels` (`Cmd+Shift+G`), with a pause-and-interval fallback if the model is unavailable or returns no usable chapters.
 - Translate subtitles between English and Mandarin on-device with Apple's `Translation` framework (`Cmd+Shift+L`), preserving cue timings and speaker labels, previewing translated captions on the video, and exporting a separate translated SRT, WebVTT, or plain text file.
+- Edit translations beside the original cues, save both lines in drafts, and export a bilingual SRT from the inspector.
+- Undo and redo edits, check for timing and reading speed issues, and shift checked cues by a number of milliseconds. Leave all boxes unchecked to shift every cue.
 - Export subtitles as SRT (`Cmd+E`), WebVTT, or plain text (byte-compatible with `sub-vid`), export or copy chapters for YouTube descriptions or WebVTT chapter tracks, or burn subtitles directly into an MP4 or MOV video (`Cmd+Shift+E`).
 - Navigate with native macOS menu commands (`Cmd+Return` to play or pause, `Cmd+[` and `Cmd+]` to jump between cues, `Cmd+T` to transcribe, `Cmd+.` to cancel, `Cmd+Option+I` to toggle the inspector) and VoiceOver labels, hints, and adjustable waveform scrubbing.
 

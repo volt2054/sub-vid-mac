@@ -380,6 +380,21 @@ final class StudioViewModel {
         redoStack.removeAll()
     }
 
+    func shiftCues(_ ids: Set<UUID>, by milliseconds: Int) {
+        let selected = cues.filter { ids.isEmpty || ids.contains($0.id) }
+        guard allCuesValid, milliseconds != 0 else { return }
+        guard let first = selected.map(\.startMs).min(), let last = selected.map(\.endMs).max() else { return }
+        guard milliseconds >= -first, milliseconds <= Int.max - last else {
+            errorMessage = "The shift would put a cue outside the supported time range."
+            return
+        }
+        saveUndo()
+        for index in cues.indices where ids.isEmpty || ids.contains(cues[index].id) {
+            cues[index].startMs += milliseconds
+            cues[index].endMs += milliseconds
+        }
+    }
+
     func addCue() {
         saveUndo()
         let start = currentTimeMs

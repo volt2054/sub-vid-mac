@@ -5,6 +5,9 @@ struct CueEditorListView: View {
     let viewModel: StudioViewModel
 
     @State private var showChecks = false
+    @State private var showShift = false
+    @State private var shiftMs = 0
+    @State private var checked: Set<UUID> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -15,6 +18,7 @@ struct CueEditorListView: View {
                 List {
                     ForEach(viewModel.cues) { cue in
                         CueRow(
+                            checked: $checked,
                             cue: cue,
                             viewModel: viewModel,
                             isSelected: cue.id == viewModel.selectedCueID,
@@ -48,6 +52,9 @@ struct CueEditorListView: View {
             }
         }
         .disabled(viewModel.isTranscribing)
+        .onChange(of: viewModel.cues.map(\.id)) { _, ids in
+            checked.formIntersection(ids)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cue editor")
         .accessibilityValue("\(viewModel.cues.count) cues")
@@ -106,6 +113,22 @@ struct CueEditorListView: View {
                         .padding()
                     }
                     .frame(width: 340, height: 200)
+                }
+
+            Button("Shift") { showShift = true }
+                .disabled(!viewModel.allCuesValid)
+                .popover(isPresented: $showShift) {
+                    VStack {
+                        Text(checked.isEmpty ? "All cues" : "\(checked.count) checked cues")
+                        TextField("Milliseconds", value: $shiftMs, format: .number)
+                        Button("Shift timing (ms)") {
+                            viewModel.shiftCues(checked, by: shiftMs)
+                            showShift = false
+                        }
+                        .disabled(shiftMs == 0)
+                    }
+                    .padding()
+                    .frame(width: 220)
                 }
 
             Button {
@@ -167,6 +190,7 @@ struct CueEditorListView: View {
 }
 
 private struct CueRow: View {
+    @Binding var checked: Set<UUID>
     private enum Field {
         case speaker, text, translation
     }
@@ -178,6 +202,18 @@ private struct CueRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
+            Toggle("Select cue", isOn: Binding(
+                get: { checked.contains(cue.id) },
+                set: { selected in
+                    if selected {
+                        checked.insert(cue.id)
+                    } else {
+                        checked.remove(cue.id)
+                    }
+                }
+            ))
+            .labelsHidden()
+
             Button {
                 viewModel.selectedCueID = cue.id
                 viewModel.seek(toMs: cue.startMs)
