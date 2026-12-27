@@ -4,6 +4,8 @@ import SubVidCore
 struct WaveformScrubberView: View {
     let viewModel: StudioViewModel
 
+    @State private var zoom = 1
+    @State private var offset = 0.0
     @State private var activeHandle: HandleEdge?
     @State private var isScrubbingPlayhead: Bool = false
 
@@ -15,45 +17,90 @@ struct WaveformScrubberView: View {
     private static let handleHitWidth: CGFloat = 12
     private static let minimumSpanMs = 100
 
+    private var duration: Int {
+        max(viewModel.durationMs, viewModel.cues.map(\.endMs).max() ?? 0)
+    }
+
+    private var span: Double {
+        Double(max(1, duration)) / Double(zoom)
+    }
+
+    private var maxOffset: Double {
+        max(0, Double(duration) - span)
+    }
+
     var body: some View {
-        GeometryReader { proxy in
-            let width = max(1, proxy.size.width)
-            let snapshot = snapshot()
-
-            ZStack(alignment: .topTrailing) {
-                Canvas { context, size in
-                    draw(snapshot, in: &context, size: size)
+        VStack(spacing: 4) {
+            HStack {
+                Picker("Zoom", selection: $zoom) {
+                    ForEach([1, 2, 4, 8, 16, 32, 64], id: \.self) { value in
+                        Text(value == 1 ? "Fit" : "\(value)×").tag(value)
+                    }
                 }
-                .contentShape(Rectangle())
-                .gesture(scrubGesture(width: width))
+                .frame(width: 110)
+                .disabled(duration == 0)
+                .onChange(of: zoom) { _, _ in
+                    center(on: viewModel.currentTimeMs)
+                }
 
-                Text("\(Self.formatTime(viewModel.currentTimeMs)) / \(Self.formatTime(viewModel.durationMs))")
-                    .font(.system(.caption2, design: .monospaced))
+                if zoom > 1 {
+                    Slider(value: $offset, in: 0...max(1, maxOffset))
+                        .accessibilityLabel("Scroll timeline")
+                }
+
+                Spacer()
+                Text("\(Self.formatTime(viewModel.currentTimeMs)) / \(Self.formatTime(duration))")
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.thinMaterial, in: Capsule())
-                    .padding(6)
-                    .allowsHitTesting(false)
+            }
+            .controlSize(.small)
+
+            GeometryReader { proxy in
+                let width = max(1, proxy.size.width)
+                let snapshot = snapshot()
+
+                ZStack(alignment: .topTrailing) {
+                    Canvas { context, size in
+                        draw(snapshot, in: &context, size: size)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(scrubGesture(width: width))
+                }
+            }
+            .frame(height: 104)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Audio waveform scrubber")
+            .accessibilityValue(accessibilityValue)
+            .accessibilityHint("Drag to scrub, or use the arrow keys to move the playhead by two seconds.")
+            .accessibilityAdjustableAction { direction in
+                let delta: Int = (direction == .increment) ? 2_000 : -2_000
+                viewModel.seek(toMs: viewModel.currentTimeMs + delta)
             }
         }
-        .frame(height: 104)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor).opacity(0.6))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Audio waveform scrubber")
-        .accessibilityValue(accessibilityValue)
-        .accessibilityHint("Drag to scrub, or use the arrow keys to move the playhead by two seconds.")
-        .accessibilityAdjustableAction { direction in
-            let delta: Int = (direction == .increment) ? 2_000 : -2_000
-            viewModel.seek(toMs: viewModel.currentTimeMs + delta)
+        .onChange(of: viewModel.mediaURL) { _, _ in
+            zoom = 1
+            offset = 0
         }
+        .onChange(of: duration) { _, _ in
+            offset = min(offset, maxOffset)
+        }
+        .onChange(of: viewModel.currentTimeMs) { _, time in
+            if activeHandle == nil && !isScrubbingPlayhead && (Double(time) < offset || Double(time) > offset + span) {
+                center(on: time)
+            }
+        }
+    }
+
+    private func center(on time: Int) {
+        offset = max(0, min(maxOffset, Double(time) - span / 2))
     }
 
     private struct Snapshot {
@@ -85,14 +132,17 @@ struct WaveformScrubberView: View {
 
     private func drawWaveform(_ peaks: [Float], in context: inout GraphicsContext, size: CGSize) {
         guard !peaks.isEmpty else { return }
-        let slot = size.width / CGFloat(peaks.count)
+        let slot = size.width / CGFloat(peaks.count) * CGFloat(zoom)
         let barWidth = max(1, min(6, slot - 1))
         let radius = min(2, barWidth / 2)
 
-        for (index, peak) in peaks.enumerated() {
+        let first = max(0, Int(offset * Double(peaks.count) / Double(max(1, viewModel.durationMs))))
+        let last = min(peaks.count, first + Int(size.width / slot) + 2)
+        for index in first..<max(first, last) {
+            let peak = peaks[index]
             let magnitude = peak.isFinite ? min(1, max(0, peak)) : 0
             let height = max(2, CGFloat(magnitude) * size.height * 0.82)
-            let x = CGFloat(index) * slot + (slot - barWidth) / 2
+            let x = CGFloat(index) * slot + (slot - barWidth) / 2 - CGFloat(offset / span) * size.width
             let rect = CGRect(x: x, y: (size.height - height) / 2, width: barWidth, height: height)
             context.fill(
                 Path(roundedRect: rect, cornerRadius: radius),
@@ -148,16 +198,14 @@ struct WaveformScrubberView: View {
     }
 
     private func position(for milliseconds: Int, width: CGFloat, durationMs: Int) -> CGFloat {
-        guard durationMs > 0 else { return 0 }
-        let ratio = min(1, max(0, Double(milliseconds) / Double(durationMs)))
-        return CGFloat(ratio) * width
+        return (Double(milliseconds) - offset) * width / span
     }
 
     private func milliseconds(for x: CGFloat, width: CGFloat) -> Int {
         let duration = max(0, viewModel.durationMs)
         guard duration > 0 else { return 0 }
         let ratio = min(1, max(0, Double(x) / Double(width)))
-        return Int((ratio * Double(duration)).rounded())
+        return Int((offset + ratio * span).rounded())
     }
 
     private func handleNear(x: CGFloat, width: CGFloat) -> HandleEdge? {
