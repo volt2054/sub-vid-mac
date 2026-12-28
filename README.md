@@ -5,7 +5,7 @@ Sub Vid for macOS turns audio and video into editable subtitles and chapter mark
 ## What you can do
 
 - Transcribe English or Mandarin on-device with Apple's `SpeechAnalyzer`. Choose **Try English Sample** (`Cmd+Shift+O`) to run the included 16-second clip with two synthetic voices.
-- Watch synced subtitles over `AVKit` `AVPlayerView` while scrubbing a SwiftUI `Canvas` waveform. Click anywhere on the waveform to seek, click a cue span to select it, or drag the start and end handles to adjust cue timing.
+- Watch synced subtitles over `AVKit` `AVPlayerView` while scrubbing a SwiftUI `Canvas` waveform. Click the waveform to seek, zoom in and scroll through the timeline, or drag a subtitle block to move it. Drag either edge to adjust the start or end time.
 - Drop audio, video, SRT, or WebVTT files onto the window, or use the file picker (`Cmd+O` / `Cmd+I`). Edit cue times, speaker labels, and text inline with live validation. Drafts persist locally with SwiftData.
 - Generate editable chapter titles anchored to validated cue timestamps using Apple's on-device `FoundationModels` (`Cmd+Shift+G`), with a pause-and-interval fallback if the model is unavailable or returns no usable chapters.
 - Translate subtitles between English and Mandarin on-device with Apple's `Translation` framework (`Cmd+Shift+L`), preserving cue timings and speaker labels, previewing translated captions on the video, and exporting a separate translated SRT, WebVTT, or plain text file.

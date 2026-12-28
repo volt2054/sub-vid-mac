@@ -227,7 +227,7 @@ final class StudioViewModel {
                 }
             }
             do {
-                let waveform = try await WaveformExtractor.extract(from: url)
+                let waveform = try await WaveformExtractor.extract(from: url, bucketCount: 48_000)
                 guard !Task.isCancelled else { return }
                 self.waveformPeaks = waveform.peaks
                 if self.durationMs == 0 {
@@ -409,6 +409,13 @@ final class StudioViewModel {
         if selectedCueID == id {
             selectedCueID = cues.first?.id
         }
+    }
+
+    func updateTimelineCue(_ cue: Cue) {
+        guard let index = cues.firstIndex(where: { $0.id == cue.id }), SubtitleCodec.isValidCue(cue) else { return }
+        saveUndo()
+        cues[index].startMs = cue.startMs
+        cues[index].endMs = cue.endMs
     }
 
     func updateCueTiming(id: UUID, startMs: Int, endMs: Int) {

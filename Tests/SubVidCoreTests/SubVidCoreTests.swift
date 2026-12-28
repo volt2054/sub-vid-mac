@@ -333,3 +333,17 @@ import Testing
     #expect(issues.first?.message == "Overlap or out of order · Under 0.5 s · Over 20 characters/s")
     #expect(issues.last?.message == "Overlap or out of order")
 }
+
+@Test func draggingCueKeepsDurationAtTimelineBoundaries() {
+    let cue = Cue(startMs: 1000, endMs: 2500, text: "Hello")
+    let first = cue.dragged(edge: .move, by: -2000, durationMs: 5000)
+    let last = cue.dragged(edge: .move, by: 4000, durationMs: 5000)
+    #expect(first.startMs == 0 && first.endMs == 1500)
+    #expect(last.startMs == 3500 && last.endMs == 5000)
+}
+
+@Test func draggingEdgesPreservesShortCuesAndClampsEndTime() {
+    let cue = Cue(startMs: 1000, endMs: 1050, text: "Hi")
+    #expect(cue.dragged(edge: .start, by: 100, durationMs: 2000) == cue)
+    #expect(cue.dragged(edge: .end, by: 2000, durationMs: 2000).endMs == 2000)
+}

@@ -8,6 +8,26 @@ public struct Cue: Identifiable, Hashable, Codable, Sendable {
     public var speaker: String?
     public var translation: String?
 
+    public enum DragEdge {
+        case start, end, move
+    }
+
+    public func dragged(edge: DragEdge, by delta: Int, durationMs: Int) -> Cue {
+        var cue = self
+        let length = endMs - startMs
+        let minimum = min(100, length)
+        switch edge {
+        case .start:
+            cue.startMs = max(0, min(endMs - minimum, startMs + delta))
+        case .end:
+            cue.endMs = min(durationMs, max(startMs + minimum, endMs + delta))
+        case .move:
+            cue.startMs = max(0, min(durationMs - length, startMs + delta))
+            cue.endMs = cue.startMs + length
+        }
+        return cue
+    }
+
     public init(id: UUID = UUID(), startMs: Int, endMs: Int, text: String, speaker: String? = nil) {
         self.id = id
         self.startMs = startMs
