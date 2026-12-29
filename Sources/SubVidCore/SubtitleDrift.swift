@@ -54,7 +54,7 @@ public enum SubtitleDrift {
     ) -> (time: Double, offset: Int)? {
         let bins = energy.count - 1
         let step = max(20, Int(ceil(Double(durationMs) / Double(bins))))
-        let radius = max(1, Int((200.0 / Double(step)).rounded()))
+        let radius = max(1, Int((200.0 * Double(bins) / Double(durationMs)).rounded()))
         let limit = 10_000 / step
         guard limit > 0 else { return nil }
         var scores: [Double] = []

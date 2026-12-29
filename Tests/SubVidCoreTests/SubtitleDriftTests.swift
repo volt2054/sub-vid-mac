@@ -6,18 +6,18 @@ private let cues = [1000, 2500, 4700, 7100, 9900, 11700, 14900, 16900, 20200, 22
 }
 private let duration = 26000
 
-private func recording(offset: Double, rate: Double) -> [Float] {
-    var peaks = [Float](repeating: 0, count: duration / 10)
+private func recording(offset: Double, rate: Double, bins: Int = duration / 10) -> [Float] {
+    var peaks = [Float](repeating: 0, count: bins)
     for cue in cues {
-        let start = Int(((Double(cue.startMs) * rate + offset) / 10).rounded())
-        let end = Int(((Double(cue.endMs) * rate + offset) / 10).rounded())
+        let start = Int(((Double(cue.startMs) * rate + offset) * Double(bins) / Double(duration)).rounded())
+        let end = Int(((Double(cue.endMs) * rate + offset) * Double(bins) / Double(duration)).rounded())
         for index in start..<end { peaks[index] = 1 }
     }
     return peaks
 }
 
 @Test func correctsGrowingSubtitleDelay() throws {
-    let peaks = recording(offset: 300, rate: 1.01)
+    let peaks = recording(offset: 300, rate: 1.01, bins: 48_000)
     let result = try #require(SubtitleDrift.estimate(cues: cues, peaks: peaks, durationMs: duration))
     for (original, corrected) in zip(cues, result) {
         #expect(abs(Double(corrected.startMs) - (Double(original.startMs) * 1.01 + 300)) < 50)
