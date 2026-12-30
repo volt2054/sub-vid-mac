@@ -444,6 +444,7 @@ final class StudioViewModel {
 
     func updateTranslation(id: UUID, text: String) {
         guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
+        guard (cues[index].translation ?? "") != text else { return }
         saveUndo(field: "translation-\(id)")
         cues[index].translation = text
     }
@@ -451,8 +452,10 @@ final class StudioViewModel {
     func updateCueSpeaker(id: UUID, speaker: String?) {
         guard let index = cues.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        guard cues[index].speaker != normalized else { return }
         saveUndo(field: "speaker-\(id)")
-        cues[index].speaker = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        cues[index].speaker = normalized
     }
 
     func generateChapters(modelContext: ModelContext?) async {

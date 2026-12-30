@@ -186,7 +186,7 @@ struct ChaptersInspectorView: View {
                     viewModel.prepareTranslatedSubtitleExport(format: .srt, bilingual: true)
                 }
                 .disabled(!viewModel.allCuesValid)
-                if viewModel.cues.contains(where: { $0.translation?.isEmpty != false }) {
+                if viewModel.cues.contains(where: { $0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false }) {
                     Text("Missing translations use the original text.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
