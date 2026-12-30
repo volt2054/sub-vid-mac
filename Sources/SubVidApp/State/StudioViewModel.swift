@@ -380,6 +380,12 @@ final class StudioViewModel {
         redoStack.removeAll()
     }
 
+    func applyDriftCorrection(_ corrected: [Cue]) {
+        guard corrected != cues, corrected.map(\.id) == cues.map(\.id) else { return }
+        saveUndo()
+        cues = corrected
+    }
+
     func shiftCues(_ ids: Set<UUID>, by milliseconds: Int) {
         let selected = cues.filter { ids.isEmpty || ids.contains($0.id) }
         guard allCuesValid, milliseconds != 0 else { return }

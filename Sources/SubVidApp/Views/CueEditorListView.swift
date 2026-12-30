@@ -119,6 +119,8 @@ struct CueEditorListView: View {
                 .disabled(!viewModel.allCuesValid)
                 .popover(isPresented: $showShift) {
                     VStack {
+                        DriftCorrectionView(viewModel: viewModel, showShift: $showShift)
+                        Divider()
                         Text(checked.isEmpty ? "All cues" : "\(checked.count) checked cues")
                         TextField("Milliseconds", value: $shiftMs, format: .number)
                         Button("Shift timing (ms)") {
@@ -128,7 +130,7 @@ struct CueEditorListView: View {
                         .disabled(shiftMs == 0)
                     }
                     .padding()
-                    .frame(width: 220)
+                    .frame(width: 280)
                 }
 
             Button {
@@ -186,6 +188,64 @@ struct CueEditorListView: View {
         .listRowSeparator(.hidden)
         .accessibilityLabel("Streaming transcription preview")
         .accessibilityValue(text)
+    }
+}
+
+private struct DriftCorrectionView: View {
+    let viewModel: StudioViewModel
+    @Binding var showShift: Bool
+    @State private var correction: [Cue]?
+    @State private var message = ""
+
+    var body: some View {
+        VStack {
+            checkButton
+            if !message.isEmpty {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let correction {
+                Button("Apply correction") {
+                    viewModel.applyDriftCorrection(correction)
+                    showShift = false
+                }
+            }
+        }
+        .onChange(of: viewModel.cues) { _, _ in clearPreview() }
+        .onChange(of: viewModel.mediaURL) { _, _ in clearPreview() }
+    }
+
+    private func clearPreview() {
+        correction = nil
+        message = ""
+    }
+
+    private var checkButton: some View {
+        Button("Check drift") {
+            clearPreview()
+            let cues = viewModel.cues
+            guard !viewModel.waveformPeaks.isEmpty else {
+                message = "Attach media and wait for the waveform to load."
+                return
+            }
+            guard let next = SubtitleDrift.estimate(
+                cues: cues, peaks: viewModel.waveformPeaks, durationMs: viewModel.durationMs
+            ) else {
+                message = "No reliable match. Try shifting the timing manually."
+                return
+            }
+            guard next != cues else {
+                message = "No timing change suggested."
+                return
+            }
+            let order = cues.indices.sorted { cues[$0].startMs < cues[$1].startMs }
+            guard let first = order.first, let last = order.last else { return }
+            let start = next[first].startMs - cues[first].startMs
+            let end = next[last].startMs - cues[last].startMs
+            message = String(format: "All %ld cues · First %+ld ms · Last %+ld ms", cues.count, start, end)
+            correction = next
+        }
     }
 }
 
